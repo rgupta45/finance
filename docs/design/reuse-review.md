@@ -74,7 +74,8 @@ Licences of the libraries considered, checked on GitHub on 2026-12-20:
 | empyrical-reloaded, quantstats | Apache-2.0 | Adopted (D-120) |
 | edgartools | MIT | Adopted (D-121) |
 | arch | NCSA (permissive) | Plug-in for C4 to test (D-117) |
-| statsmodels, skfolio, Riskfolio-Lib | BSD-3 | Candidates for correlation and scenario work (not decided yet) |
+| scikit-learn, scipy | BSD-3 | Adopted for correlation shrinkage and clustering (D-123) |
+| statsmodels, skfolio, Riskfolio-Lib | BSD-3 | Candidates; not needed for D-123/D-124 |
 | PyPortfolioOpt, filterpy, talipp | MIT | Candidates; talipp is optional (D-122) |
 | vectorbt | Apache 2.0 + Commons Clause | **Excluded**: not open source |
 | backtrader | GPL-3.0, inactive since 2024 | Not used |

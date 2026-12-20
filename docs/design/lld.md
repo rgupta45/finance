@@ -58,7 +58,9 @@ finance/                         # repo root (existing python-starter layout)
 │   │   ├── volatility.py        # robust baseline (median/MAD), EWMA; GARCH(1,1) plug-in via `arch`
 │   │   ├── beta.py              # Kalman-filter beta, abnormal returns
 │   │   ├── gaps.py              # overnight/earnings gap distribution, percentile
-│   │   └── validation.py        # deflated Sharpe, PBO (CSCV), minimum track-record length
+│   │   ├── validation.py        # deflated Sharpe, PBO (CSCV), minimum track-record length
+│   │   ├── correlation.py       # Ledoit-Wolf correlation, hierarchical clusters, risk contribution (D-123)
+│   │   └── scenarios.py         # block-bootstrap Monte Carlo, expected shortfall, stress replays (D-124)
 │   ├── signals/                 # C3
 │   │   ├── registry.py          # SignalPlugin protocol + registration
 │   │   ├── plugins/             # news_severity.py, price_shock.py, filing.py, halt.py,
@@ -69,7 +71,8 @@ finance/                         # repo root (existing python-starter layout)
 │   │   └── score.py             # p_buy/p_hold/p_sell
 │   ├── risk/                    # C5
 │   │   ├── holdings.py          # ledger → lots → positions (decrypting per user)
-│   │   ├── exposure.py          # stock / sector / theme / co-movement groups
+│   │   ├── exposure.py          # stock / sector / theme / co-movement groups (D-123)
+│   │   ├── scenarios.py         # weekly per-portfolio scenario + stress job (D-124)
 │   │   ├── rules.py             # holding style, caps, glide path, dip-buying
 │   │   ├── sizing.py            # ATR stop, target, ratio, size (stop cap and gap cap, D-116)
 │   │   ├── tax.py               # lots, ST/LT, wash-sale checks
@@ -204,9 +207,9 @@ async def get_setting(key: str, scope: UserScope | None = None,
 | `match.unconfirmed_alert_floor` | 0.60 | D-041 |
 | `dedupe.minhash_threshold` / `window_hours` | 0.8 / 48 | D-033 |
 | `shock.sigma_multiple` | 4.0 (× robust MAD-based normal, on abnormal returns) | C3 §4, D-117, D-118 |
-| `shock.baseline_sessions` | 40 (allowed 20–60) | D-117 |
-| `vol.estimator` / `vol.ewma_lambda` | `ewma` / 0.94 (proposed starting value) | D-117 |
-| `beta.benchmark_default` / `beta.state_noise` | QQQ / tuned in C4 (proposed) | D-118 |
+| `shock.baseline_sessions` | 40 (allowed 20–60) | D-117, D-125 |
+| `vol.estimator` / `vol.ewma_lambda` | `ewma` / 0.94 | D-117, D-125 |
+| `beta.benchmark_default` / `beta.state_noise` | QQQ / tuned in C4 | D-118 |
 | `propagate.max_hops` / `decay` / `min_strength` | 2 / 0.5 / 0.05 | D-039 |
 | `risk.single_stock_cap` | 0.15 | D-049 |
 | `risk.theme_cap_base` / `theme_cap_bonus_max` | 0.35 / 0.25 | D-048 |
@@ -218,7 +221,10 @@ async def get_setting(key: str, scope: UserScope | None = None,
 | `alerts.cooldown_minutes` / `p2_per_hour` / `p1_ack_minutes` | 30 / 5 / 10 | D-060, D-062 |
 | `alerts.quiet_start_et` / `quiet_end_et` | 20:00 / 04:00 | D-061 |
 | `budget.total_monthly_usd` / `per_user_monthly_usd` | 64 / 10 | D-070, D-081 |
-| `backtest.min_deflated_sharpe` / `max_pbo` | 0.95 / 0.25 (proposed) | D-119 |
+| `backtest.min_deflated_sharpe` / `max_pbo` | 0.95 / 0.25 | D-119, D-125 |
+| `risk.comove_threshold` / `comove_lookback_days` | 0.7 / 252 | D-123 |
+| `scenario.paths` / `block_days` / `horizon_days` | 10000 / 5 / 252 | D-124 |
+| `scenario.drawdown_levels` / `es_level` | [0.20, 0.35] / 0.95 | D-124 |
 
 ### 3.4 Encryption (`core/crypto.py`)
 - **Envelope scheme (D-072, D-080):**
@@ -1125,6 +1131,10 @@ Every outcome is kept for the "how recommendations turned out" view and for C4's
 39. `test_kalman_beta_tracks_synthetic_beta_change`
 40. `test_deflated_sharpe_and_pbo_match_reference_values`: against values published in the original papers.
 41. `test_backtest_logs_rejected_variants`
+42. `test_comove_groups_found_across_theme_labels` (D-123)
+43. `test_risk_contributions_sum_to_portfolio_volatility`
+44. `test_block_bootstrap_is_seeded_and_reproducible` (D-124)
+45. `test_stress_replay_uses_sector_proxy_for_missing_history`
 
 ---
 
@@ -1136,7 +1146,7 @@ Full LLD sections are written before each of these is built.
 |---|---|---|---|---|
 | **C4** Market phase, weights, backtests ([doc](C4-regime-weights.md)) | `regime/rules.py`, `regime/intraday.py`, `regime/event_study.py`, `regime/proposals.py`, `backtest/engine.py`, `backtest/costs.py`, `backtest/reports.py` (quantstats HTML; metrics from empyrical-reloaded, D-120), `backtest/validation.py` (uses `quant.validation`, D-119) | `market.market_regime`, `signals.signal_event_study`, `signals.signal_weight_proposal`, `signals.signal_weight_active`, `graphmeta.link_strength_proposal/active`, `backtest.run` | Nightly phase; intraday check every 5 min in session (D-089); monthly studies; backtests on request (`batch`) | `RegimeDetector.compute(date) -> Regime`; `EventStudy.run(signal_type, period) -> Study` (abnormal returns use the Kalman beta, D-118); `BacktestEngine.run(strategy_cfg, universe, period) -> Result`, which **reuses `risk.*` rule code** and logs every variant tried; a weight proposal is created only if `min_deflated_sharpe` and `max_pbo` pass (D-119) |
 | **C10** Graph and discovery ([doc](C10-relationship-graph.md)) | `graphintel/extract_structured.py` (edgartools for 13D/G and Exhibit 21, D-121), `graphintel/extract_text.py`, `graphintel/resolve.py`, `graphintel/upkeep.py`, `graphintel/themes.py`, `graphintel/discovery.py` | AGE graph `company_graph`; `graphmeta.link_evidence`, `link_review_item`, `link_edit_log`, `theme`, `theme_mention`, `discovery`, `x_watch_account` | New 8-K/news within minutes (`llm`); 10-K re-checks nightly; discovery scoring daily, digest weekly | `LinkExtractor.extract(doc) -> list[ExtractedLink]` (rejects links whose quote isn't in the source); `DiscoveryScorer.score(theme) -> DiscoveryScore` (≥ 2 independent source types) |
-| **C8** Spend ([doc](C8-spend-tracking.md)) | `spend/simplefin.py`, `spend/statements.py`, `spend/clean.py`, `spend/categorize.py`, `spend/cards.py`, `spend/health.py`, `spend/surplus.py`, `spend/firefly_sync.py` | `spend.fin_account`, `raw_txn`, `txn`, `statement_check`, `merchant_rule`, `subscription`, `guideline_setting`, `spend_health_report`, `investable_surplus` | SimpleFIN daily; Firefly sync after each import; card checks daily; reports monthly | `Cleaner.run(user) -> CleanResult`; `Categorizer.categorize(txn) -> (category, source)`, where Haiku sees the merchant text only; `SurplusCalculator.month(user) -> Surplus` |
+| **C8** Spend ([doc](C8-spend-tracking.md)) | `spend/simplefin.py`, `spend/statements.py`, `spend/clean.py`, `spend/categorize.py`, `spend/cards.py`, `spend/health.py`, `spend/surplus.py`, `spend/projection.py` (D-124), `spend/firefly_sync.py` | `spend.fin_account`, `raw_txn`, `txn`, `statement_check`, `merchant_rule`, `subscription`, `guideline_setting`, `spend_health_report`, `investable_surplus` | SimpleFIN daily; Firefly sync after each import; card checks daily; reports monthly | `Cleaner.run(user) -> CleanResult`; `Categorizer.categorize(txn) -> (category, source)`, where Haiku sees the merchant text only; `SurplusCalculator.month(user) -> Surplus` |
 | **C9** Loans ([doc](C9-loan-refinance.md)) | `loans/rates.py`, `loans/maths.py`, `loans/negotiation.py`, `loans/mailbox.py`, `loans/le_parser.py`, `loans/guard.py` | `loans.loan`, `rate_series`, `refi_analysis`, `lender_contact`, `negotiation`, `negotiation_message`, `loan_offer` | FRED weekly; mailbox poll every 5 min (`poll`); analyses on change | `RefiMaths.analyze(loan, scenario) -> Analysis`; `OutboundGuard.check(text) -> ok or Blocked` (SSN, account numbers, date of birth); `Negotiation.send_approved(msg_id)` (verifies the hash of the approved text) |
 
 ---

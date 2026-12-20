@@ -1013,3 +1013,42 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
     - the expected move implied by options prices before earnings (needs a check that options data is available).
   - Derivatives pricing (Heston, Fourier, PDE, exotic options) is out of scope unless we start using options.
 - **Reason:** Keeps the open-source rule and the licence choice clean.
+
+### D-123: Find "groups that move together" by correlation (defines the D-048 groups)
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C5, C7
+- **Source:** mean-variance and covariance ideas (Financial-Models-Numerical-Methods, notebook 7.1; ideas only), plus the portfolio libraries listed in awesome-quant.
+- **Decision:**
+  - D-048 already caps "groups of stocks that move together" at 35%, but didn't say how groups are found. Now:
+    - Nightly, build the correlation matrix of one year of daily returns, shrunk with Ledoit-Wolf (`scikit-learn`, BSD-3).
+    - Cluster the matrix hierarchically (`scipy`).
+    - Holdings whose average correlation is **0.7 or more** (a setting) form a co-movement group.
+  - The existing D-048 caps apply to these groups. No new cap is added.
+  - The dashboard shows:
+    - the groups;
+    - each holding's **share of portfolio risk**;
+    - a check that flags a group that crosses two or more themes, e.g. "NVDA, AMD, TSM and SMCI move as one group: 52% of the portfolio".
+  - The ask-ticker reply and buy recommendations show how the stock would change portfolio volatility, e.g. "adding X raises portfolio volatility from 24% to 27%".
+  - **No automatic weight optimisation:** optimisers are unstable with few stocks. The rules in C5 still decide.
+- **Reason:** Theme labels can hide concentration. This puts a number on it with standard, explainable maths.
+
+### D-124: Monte Carlo scenarios and stress tests (shown, never alerting)
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C5, C7, C8
+- **Source:** Monte Carlo simulation (Computational-Finance-Course, lecture 9). We resample real history instead of using bell-curve paths, which understate crashes.
+- **Decision:**
+  - **Weekly, per user and portfolio:**
+    - Run 10,000 one-year paths by **block bootstrap** of historical daily returns (5-day blocks), which keeps fat tails and calm/volatile spells.
+    - Results:
+      - the 5th, 50th and 95th percentile outcomes;
+      - the chance of a drawdown worse than 20% and worse than 35%;
+      - **expected shortfall** (the average loss on the worst 5% of days and months).
+  - **Stress replays:** apply 2008–09, February–March 2020 and 2022 to today's weights. Use each holding's own returns, or its sector ETF where the stock didn't exist then.
+  - **C8:** project portfolio value for 1, 3 and 5 years, adding the monthly investable surplus (D-102) and showing the same percentile range. A savings-goals feature is **not** added; that would be a separate decision.
+  - It runs as a slow-path batch job. Results appear on the dashboard and in the monthly report. They never trigger alerts or trades.
+- **Reason:** It shows the range of outcomes and what a past crash would do to today's portfolio, which one volatility number can't.
+
+### D-125: Starting values for the quant settings (confirms D-117 to D-119)
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C3, C4
+- **Decision:** these are the starting values. All are settings, so C4 can propose new values for owner approval, as for weights.
+  - EWMA volatility factor: **0.94** (the RiskMetrics standard).
+  - Baseline for "normal" volatility: **40 sessions** (allowed range 20–60).
+  - A weight proposal needs a deflated Sharpe probability of **at least 0.95**, and a probability of backtest overfitting of **at most 0.25**.

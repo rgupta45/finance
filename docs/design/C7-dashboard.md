@@ -1,6 +1,6 @@
 # C7: Dashboard (web app)
 
-Status: **Approved** (2026-12-19) · Related decisions: D-012, D-045, D-055, D-066, D-075 to D-083
+Status: **Approved** (2026-12-19) · **Amended 2026-12-20 by D-123 (co-movement groups and risk share) and D-124 (scenarios and stress tests)** · Related decisions: D-012, D-045, D-055, D-066, D-075 to D-083
 
 ## 1. Purpose
 C7 is the web app where each user **sees their data, works their review queue, and changes their settings**. Urgent alerts still go to the phone through C6; the dashboard is for looking deeper and adjusting.
