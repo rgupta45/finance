@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Finance Platform: system architecture (interactive)</title>
+<style>
+  :root{
+    --user:#efe6fa; --user-b:#7b52ab;
+    --src:#e6f0fb;  --src-b:#3d6fb0;
+    --app:#e8f5e9;  --app-b:#3f8f46;
+    --store:#fff3dc;--store-b:#c08a1e;
+    --paid:#fde8e8; --paid-b:#b84a47;
+    --ops:#f1f1f1;  --ops-b:#8a8a8a;
+    --ink:#1f2328; --muted:#5b6470;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,system-ui,"Segoe UI",sans-serif;color:var(--ink);background:#f7f7f8}
+  header{padding:14px 24px 10px;background:#fff;border-bottom:1px solid #e3e3e6}
+  h1{font-size:18px;margin:0 0 4px}
+  .sub{font-size:13px;color:var(--muted)}
+  .controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .controls button{font:inherit;font-size:13px;padding:7px 12px;border-radius:999px;border:1px solid #cfd3d8;background:#fff;cursor:pointer}
+  .controls button.active{color:#fff;border-color:transparent}
+  .wrap{display:grid;grid-template-columns:1fr 330px;gap:18px;padding:18px 24px}
+  .board{position:relative;background:#fff;border:1px solid #e3e3e6;border-radius:12px;padding:14px 18px 18px;overflow:hidden}
+  svg#lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
+  .grid{position:relative;z-index:1;display:grid;grid-template-columns:repeat(7,minmax(118px,1fr));
+        grid-template-rows:auto repeat(8,minmax(52px,auto));column-gap:46px;row-gap:12px}
+  .colhead{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);
+           text-align:center;padding-bottom:4px;border-bottom:2px solid #eee}
+  .node{border:1.5px solid;border-radius:9px;padding:7px 9px;font-size:12.5px;line-height:1.25;background:#fff;
+        transition:opacity .2s, box-shadow .2s, transform .2s;cursor:default;display:flex;flex-direction:column;justify-content:center}
+  .node b{font-size:13px}
+  .node small{color:var(--muted);font-size:11.5px}
+  .node .tag{align-self:flex-start;margin-top:4px;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(0,0,0,.06)}
+  .user{background:var(--user);border-color:var(--user-b)}
+  .src{background:var(--src);border-color:var(--src-b)}
+  .app{background:var(--app);border-color:var(--app-b)}
+  .store{background:var(--store);border-color:var(--store-b)}
+  .paid{background:var(--paid);border-color:var(--paid-b)}
+  .ops{background:var(--ops);border-color:var(--ops-b);border-style:dashed}
+  .spine{writing-mode:vertical-rl;transform:rotate(180deg);text-align:center;align-items:center}
+  .spine b{font-size:14px}
+  .dim{opacity:.28}
+  .glow{box-shadow:0 0 0 3px rgba(47,111,214,.35)}
+  .focus{box-shadow:0 0 0 3px rgba(47,111,214,.75);transform:scale(1.03)}
+  .opsrow{position:relative;z-index:1;margin-top:16px;padding-top:12px;border-top:1px dashed #d5d5d9;display:flex;gap:12px;align-items:stretch}
+  .opsrow .lbl{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);align-self:center;width:110px}
+  .opsrow .node{flex:1}
+  .side{background:#fff;border:1px solid #e3e3e6;border-radius:12px;padding:14px 16px;font-size:13.5px;align-self:start;position:sticky;top:12px}
+  .side h2{font-size:15px;margin:0 0 6px}
+  .side p{margin:0 0 10px;color:var(--muted)}
+  .side ol{padding-left:0;margin:0;list-style:none}
+  .side li{display:flex;gap:9px;margin:0 0 9px}
+  .num{flex:0 0 22px;height:22px;border-radius:50%;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}
+  .legend{margin-top:14px;border-top:1px solid #eee;padding-top:10px;font-size:12px;color:var(--muted)}
+  .legend div{display:flex;align-items:center;gap:7px;margin:3px 0}
+  .sw{width:13px;height:13px;border:1.5px solid;border-radius:3px}
+  body.static header, body.static .side{display:none}
+  body.static .wrap{grid-template-columns:1fr;padding:10px}
+  #tip{position:fixed;z-index:10;max-width:280px;background:#1f2328;color:#fff;font-size:12.5px;line-height:1.35;
+       padding:9px 11px;border-radius:8px;pointer-events:none;opacity:0;transition:opacity .12s}
+  #tip b{display:block;margin-bottom:3px}
+  #tip .c{margin-top:6px;color:#c9d1d9;font-size:11.5px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Finance Platform: system architecture</h1>
+  <div class="sub">Boxes stay fixed; lines appear for <b>one flow at a time</b>. Pick a flow below, or hover any box to see what it does and what it connects to.</div>
+  <div class="controls" id="controls"></div>
+</header>
+
+<div class="wrap">
+  <div class="board" id="board">
+    <svg id="lines"><defs id="defs"></defs></svg>
+    <div class="grid" id="grid">
+      <div class="colhead" style="grid-column:1;grid-row:1">Sources</div>
+      <div class="colhead" style="grid-column:2;grid-row:1">Ingest</div>
+      <div class="colhead" style="grid-column:3;grid-row:1">Store</div>
+      <div class="colhead" style="grid-column:4;grid-row:1">Process</div>
+      <div class="colhead" style="grid-column:5;grid-row:1">Access</div>
+      <div class="colhead" style="grid-column:6;grid-row:1">Delivery · services</div>
+      <div class="colhead" style="grid-column:7;grid-row:1">Users</div>
+    </div>
+    <div class="opsrow" id="opsrow"><div class="lbl">Operations<br><span style="font-weight:400;text-transform:none;letter-spacing:0">around the whole server</span></div></div>
+  </div>
+
+  <aside class="side">
+    <h2 id="flowTitle"></h2>
+    <p id="flowDesc"></p>
+    <ol id="steps"></ol>
+    <div class="legend">
+      <div><span class="sw" style="background:var(--src);border-color:var(--src-b)"></span>External data (read-only)</div>
+      <div><span class="sw" style="background:var(--app);border-color:var(--app-b)"></span>Our services, on one AWS EC2 server (Docker Compose)</div>
+      <div><span class="sw" style="background:var(--store);border-color:var(--store-b)"></span>Storage</div>
+      <div><span class="sw" style="background:var(--paid);border-color:var(--paid-b)"></span>Paid third-party services</div>
+      <div><span class="sw" style="background:var(--user);border-color:var(--user-b)"></span>Users</div>
+      <div><span class="sw" style="background:var(--ops);border-color:var(--ops-b);border-style:dashed"></span>Operations (no lines: applies to everything)</div>
+      <div style="margin-top:6px">Every green box reads and writes the Postgres backbone. Those links are only drawn when the order matters.</div>
+    </div>
+  </aside>
+</div>
+<div id="tip"></div>
+
+<script>
+// ---------- nodes: id, class, col, rowStart, rowSpan, title, subtitle, tag, description
+const NODES = [
+  ["alpaca","src",1,1,1,"Alpaca","news stream · 1-min prices","","Live news wire (Benzinga) and 1-minute prices over WebSocket. The fastest source."],
+  ["press","src",1,2,1,"Press releases · Finnhub","company news","","Company press-release feeds and Finnhub news, polled every 1–2 min."],
+  ["sec","src",1,3,1,"SEC EDGAR","8-K · Form 4 · 10-K · 13D/G · XBRL","","Filings polled every minute; fundamentals and annual reports in nightly batches."],
+  ["halts","src",1,4,1,"Nasdaq / NYSE halts","","","Trading-halt feeds, polled every minute. Often the first sign of big news."],
+  ["social","src",1,5,1,"Social","X curated · Reddit · Bluesky","","Curated X accounts within the $15 cap, plus Reddit and Bluesky."],
+  ["macro","src",1,6,1,"Macro & reference","FRED · GDELT · OpenFIGI · USAspending · Wikidata","","Rates, global news, identifiers, government contracts, company facts."],
+  ["sfin","src",1,7,1,"SimpleFIN","cards & banks","","Read-only daily feed of card and bank transactions, per user ($15/yr each)."],
+
+  ["stream","app",2,1,1,"Stream ingestor","C1 · live sockets","","Holds live connections open, then normalizes, matches companies and removes duplicates."],
+  ["poll","app",2,2,4,"Pollers","C1 · every 1–15 min","","Polls each source within its rate limits, then normalizes and removes duplicates the same way."],
+  ["batch","app",2,6,2,"Batch & sync","C1 · C8 · nightly / daily","","Nightly prices, fundamentals, macro data; daily SimpleFIN sync."],
+
+  ["pg","store spine",3,1,7,"PostgreSQL + Apache AGE","all data · graph · job queue","","The backbone. All data, the relationship graph, and the job queue that wakes workers instantly (LISTEN/NOTIFY). Encrypted per user."],
+  ["parquet","store",3,8,1,"Parquet + DuckDB","research snapshots","","Nightly copies for backtests and research, so heavy queries never slow the live database."],
+
+  ["fast","app",4,1,4,"Fast workers","C3 rules → C5 risk → C6 alerts","seconds","Classifies severity with rules, calculates each user's action (size, stop, tax), picks urgency and sends alerts."],
+  ["sched","app",4,5,1,"Scheduler","periodic jobs","","Starts nightly, weekly and monthly jobs."],
+  ["slow","app",4,7,2,"Slow workers","LLM refine · C4 · C10 · C8 · C9","minutes → monthly","Claude refinement, market phase and weights, relationship graph and discovery, spending, loans."],
+
+  ["caddy","app",5,5,1,"Caddy","HTTPS · webhooks in","","The only door from the internet: TLS certificates, routing, webhook endpoints."],
+  ["api","app",5,6,1,"API + web app","FastAPI · React PWA (C7)","","Dashboard backend and installable web app. Every request sees only the signed-in user's data."],
+
+  ["ntfy","app",6,1,1,"ntfy","push notifications","ours","Self-hosted push server. P1 alerts break through Do Not Disturb."],
+  ["wa","paid",6,2,1,"WhatsApp Cloud API","alerts + buttons + chat","","Alerts with Done/Skipped buttons; trade confirmations and questions come back the same way."],
+  ["voice","paid",6,3,1,"Voice API","P1 phone calls","","Calls the user for P1 alerts. Press 1 to acknowledge."],
+  ["email","paid",6,4,1,"Email","alerts · digests · refinance","","Alert copies, morning digest, weekly reports, and approved refinance emails."],
+  ["firefly","app",6,7,1,"Firefly III","budgets · reports (C8)","ours","Self-hosted budgeting app fed with cleaned transactions."],
+  ["claude","paid",6,8,1,"Claude API","Haiku · Opus","public text only","Classifies news and writes explanations. Never receives amounts, names or account numbers."],
+
+  ["phone","user",7,1,3,"Phone","push · WhatsApp · calls","","Where alerts arrive, and where users reply, confirm trades and acknowledge."],
+  ["browser","user",7,5,2,"Browser / PWA","dashboard","","Portfolio, alerts, review queue, approvals, settings."],
+];
+const OPS = [
+  ["ssm","Parameter Store","secrets via instance role","All API keys and the master encryption key; nothing secret on disk or in git."],
+  ["r2","Cloudflare R2","encrypted nightly backups","restic-encrypted database backups outside AWS; restore tested monthly."],
+  ["hc","healthchecks.io","watchdog","The server checks in every minute; silence means an email and a push to the owner."],
+  ["gha","GitHub Actions","tests · images","Runs the tests (including user-isolation tests) and builds images on every change."],
+];
+
+// ---------- flows: [from, to, step]
+const FLOWS = {
+  news:{title:"Breaking news → your phone",color:"#d1453b",
+    desc:"The fast path. Target: on the phone within 60 seconds; typically a few seconds.",
+    edges:[["alpaca","stream",1],["stream","pg",2],["pg","fast",3],["fast","ntfy",4],["fast","wa",4],["fast","voice",4],["fast","email",4],["ntfy","phone",5],["wa","phone",5],["voice","phone",5]],
+    steps:["A news story arrives on the live stream.",
+           "It's cleaned up, matched to a company, checked for duplicates, saved, and a job is queued.",
+           "The queue wakes a fast worker at once. Rules rate the severity (C3), the risk rules work out each holder's action (C5), and the router picks the urgency (C6).",
+           "The alert goes out on all channels at once: push, WhatsApp with buttons, and email. P1 alerts also ring the phone.",
+           "The user's phone buzzes or rings. Meanwhile Claude refines the story in the background and updates the same alert, never sending a duplicate."]},
+  polled:{title:"Filings, halts & social",color:"#d97a1a",
+    desc:"The same fast path for sources that are polled instead of streamed.",
+    edges:[["press","poll",1],["sec","poll",1],["halts","poll",1],["social","poll",1],["poll","pg",2],["pg","fast",3]],
+    steps:["Pollers check press releases, SEC filings, halts and social posts every 1–15 minutes, within each source's limits.",
+           "New items are cleaned up and deduplicated, then saved, and a job is queued.",
+           "From here it continues exactly like breaking news (steps 3–5)."]},
+  reply:{title:"Your reply: trade, button or acknowledgement",color:"#7b52ab",
+    desc:"Two-way messaging. Only registered users' numbers are accepted.",
+    edges:[["phone","wa",1],["phone","voice",1],["wa","caddy",2],["voice","caddy",2],["caddy","api",3],["api","pg",4],["pg","fast",5],["fast","wa",6]],
+    steps:["The user taps 'Done' or 'Skipped', types 'bought 10 NVDA at 180', or presses 1 on a P1 call.",
+           "WhatsApp or the voice service calls our webhook. Caddy is the only door in.",
+           "The API checks the signature and the sender's number, then answers within a second.",
+           "The message is saved and a job is queued. A retry of the same webhook is ignored.",
+           "A fast worker records the trade in the ledger, or marks the alert acknowledged.",
+           "The bot confirms back: \"Recorded: BUY 10 NVDA @ 180. Reply 'undo' to correct.\""]},
+  slow:{title:"Learning, spending & loans",color:"#2f6fd6",
+    desc:"The slow path: minutes to monthly. It never delays alerts.",
+    edges:[["sec","batch",1],["macro","batch",1],["sfin","batch",1],["batch","pg",2],["sched","pg",2],["pg","slow",3],["slow","claude",4],["slow","parquet",5],["slow","firefly",5],["slow","email",6]],
+    steps:["Nightly and daily batches bring in filings, fundamentals, macro data and card transactions.",
+           "Everything is stored. The scheduler starts nightly, weekly and monthly jobs.",
+           "Slow workers run market phase and signal weights (C4), the relationship graph and discovery (C10), spending (C8) and loans (C9).",
+           "Claude refines news and extracts links from public text only.",
+           "Research snapshots go to Parquet. Cleaned transactions go to Firefly III.",
+           "Refinance emails go to lenders only after the user approves each one."]},
+  dash:{title:"Dashboard",color:"#3f8f46",
+    desc:"Each user sees only their own data unless someone shares with them.",
+    edges:[["browser","caddy",1],["caddy","api",2],["api","pg",3],["caddy","firefly",4]],
+    steps:["The user opens the installed web app and signs in with a passkey, or a password plus a 6-digit code.",
+           "Caddy forwards the request to the API.",
+           "The API reads only that user's rows. The database enforces this too.",
+           "Spending budgets and reports open in Firefly III."]},
+  none:{title:"Boxes only",color:"#888",desc:"No lines. Hover any box to see what it does and what it connects to.",edges:[],steps:[]},
+};
+const ORDER = [["news","① Breaking news → phone"],["polled","② Filings, halts & social"],["reply","③ Your reply / trade"],["slow","④ Learning, spending & loans"],["dash","⑤ Dashboard"],["none","Boxes only"]];
+
+// ---------- build DOM
+const grid = document.getElementById('grid'), opsrow = document.getElementById('opsrow');
+const el = {};
+for (const [id,cls,col,row,span,title,sub,tag,desc] of NODES){
+  const d = document.createElement('div');
+  d.className = 'node ' + cls; d.id = 'n-'+id;
+  d.style.gridColumn = col; d.style.gridRow = `${row+1} / span ${span}`;
+  d.innerHTML = `<b>${title}</b>${sub?`<small>${sub}</small>`:''}${tag?`<span class="tag">${tag}</span>`:''}`;
+  d.dataset.title = title; d.dataset.desc = desc;
+  grid.appendChild(d); el[id] = d;
+}
+for (const [id,title,sub,desc] of OPS){
+  const d = document.createElement('div');
+  d.className='node ops'; d.id='n-'+id;
+  d.innerHTML = `<b>${title}</b><small>${sub}</small>`;
+  d.dataset.title = title; d.dataset.desc = desc;
+  opsrow.appendChild(d); el[id]=d;
+}
+// adjacency across all flows (for hover)
+const adj = {};
+for (const f of Object.values(FLOWS)) for (const [a,b] of f.edges){ (adj[a]??=new Set()).add(b); (adj[b]??=new Set()).add(a); }
+
+// ---------- drawing
+const svg = document.getElementById('lines'), defs = document.getElementById('defs'), board = document.getElementById('board');
+let current = (location.hash.slice(1) in FLOWS) ? location.hash.slice(1) : 'news';
+function rel(r){ const b = board.getBoundingClientRect(); return {l:r.left-b.left, r:r.right-b.left, t:r.top-b.top, b:r.bottom-b.top, cx:(r.left+r.right)/2-b.left, cy:(r.top+r.bottom)/2-b.top}; }
+const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+function anchors(A,B){
+  if (B.l >= A.r - 4 || A.l >= B.r - 4){            // side by side → horizontal
+    const right = B.l >= A.r - 4;
+    const lo = Math.max(A.t,B.t), hi = Math.min(A.b,B.b);
+    let ya, yb;
+    if (hi - lo > 16){ ya = yb = (lo+hi)/2; }        // vertical overlap → straight line
+    else { ya = clamp(B.cy, A.t+10, A.b-10); yb = clamp(A.cy, B.t+10, B.b-10); }
+    return right ? {x1:A.r,y1:ya,x2:B.l,y2:yb,h:true} : {x1:A.l,y1:ya,x2:B.r,y2:yb,h:true};
+  }
+  const down = B.t >= A.b - 4;                         // stacked → vertical
+  return down ? {x1:A.cx,y1:A.b,x2:B.cx,y2:B.t,h:false} : {x1:A.cx,y1:A.t,x2:B.cx,y2:B.b,h:false};
+}
+function draw(){
+  [...svg.querySelectorAll('path,g')].forEach(n=>n.remove());
+  const f = FLOWS[current];
+  defs.innerHTML = `<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${f.color}"/></marker>`;
+  const inFlow = new Set(f.edges.flatMap(([a,b])=>[a,b]));
+  for (const [id,d] of Object.entries(el)){
+    d.classList.toggle('dim', current!=='none' && !inFlow.has(id) && !d.classList.contains('ops'));
+  }
+  const labelsAt = {};
+  for (const [a,b,step] of f.edges){
+    const A = rel(el[a].getBoundingClientRect()), B = rel(el[b].getBoundingClientRect());
+    const p = anchors(A,B);
+    const k = Math.max(26, (p.h ? Math.abs(p.x2-p.x1) : Math.abs(p.y2-p.y1)) * 0.5);
+    const d = p.h
+      ? `M${p.x1},${p.y1} C${p.x1+(p.x2>p.x1?k:-k)},${p.y1} ${p.x2+(p.x2>p.x1?-k:k)},${p.y2} ${p.x2},${p.y2}`
+      : `M${p.x1},${p.y1} C${p.x1},${p.y1+(p.y2>p.y1?k:-k)} ${p.x2},${p.y2+(p.y2>p.y1?-k:k)} ${p.x2},${p.y2}`;
+    const path = document.createElementNS('http://www.w3.org/2000/svg','path');
+    path.setAttribute('d',d); path.setAttribute('fill','none'); path.setAttribute('stroke',f.color);
+    path.setAttribute('stroke-width','2.4'); path.setAttribute('marker-end','url(#arr)'); path.setAttribute('opacity','.9');
+    svg.appendChild(path);
+    // one numbered badge per (step, source) to avoid clutter on fan-outs
+    const L = path.getTotalLength(), pt = path.getPointAtLength(L*0.5);
+    const near = (labelsAt[step] ??= []).some(q => Math.hypot(q.x-pt.x, q.y-pt.y) < 70);
+    const key = step+':'+a;
+    if (!labelsAt[key] && !near){
+      labelsAt[key]=true; labelsAt[step].push(pt);
+      const g = document.createElementNS('http://www.w3.org/2000/svg','g');
+      g.innerHTML = `<circle cx="${pt.x}" cy="${pt.y}" r="10" fill="${f.color}" stroke="#fff" stroke-width="2"/>
+                     <text x="${pt.x}" y="${pt.y+4}" text-anchor="middle" font-size="11" font-weight="700" fill="#fff" font-family="system-ui">${step}</text>`;
+      svg.appendChild(g);
+    }
+  }
+  document.getElementById('flowTitle').textContent = f.title;
+  document.getElementById('flowDesc').textContent = f.desc;
+  document.getElementById('steps').innerHTML = f.steps.map((s,i)=>`<li><span class="num" style="background:${f.color}">${i+1}</span><span>${s}</span></li>`).join('');
+}
+
+// ---------- controls
+const controls = document.getElementById('controls');
+for (const [key,label] of ORDER){
+  const b = document.createElement('button'); b.textContent = label; b.dataset.k = key;
+  b.onclick = () => { current = key; paintButtons(); draw(); };
+  controls.appendChild(b);
+}
+function paintButtons(){
+  for (const b of controls.children){
+    const on = b.dataset.k===current; b.classList.toggle('active',on);
+    b.style.background = on ? FLOWS[b.dataset.k].color : '#fff';
+  }
+}
+
+// ---------- hover: describe the box, glow its neighbours, no extra lines
+const tip = document.getElementById('tip');
+for (const [id,d] of Object.entries(el)){
+  d.addEventListener('mouseenter', e => {
+    const n = adj[id] ? [...adj[id]] : [];
+    d.classList.add('focus'); n.forEach(x=>el[x]?.classList.add('glow'));
+    const names = n.map(x=>el[x]?.dataset.title).filter(Boolean);
+    tip.innerHTML = `<b>${d.dataset.title}</b>${d.dataset.desc}${names.length?`<div class="c">Talks to: ${names.join(' · ')}</div>`:''}`;
+    tip.style.opacity = 1;
+  });
+  d.addEventListener('mousemove', e => { tip.style.left = Math.min(e.clientX+14, innerWidth-300)+'px'; tip.style.top = (e.clientY+14)+'px'; });
+  d.addEventListener('mouseleave', () => { d.classList.remove('focus'); Object.values(el).forEach(x=>x.classList.remove('glow')); tip.style.opacity = 0; });
+}
+
+if (new URLSearchParams(location.search).has('static')) document.body.classList.add('static');
+paintButtons();
+new ResizeObserver(draw).observe(board);
+window.addEventListener('load', draw);
+</script>
+</body>
+</html>
