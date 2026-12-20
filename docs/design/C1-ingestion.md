@@ -1,6 +1,6 @@
 # C1: Data ingestion
 
-Status: **Approved** (2026-12-16) · Amended 2026-12-16 by D-042 (trading halts), D-044 (X cap $15, which supersedes D-036) and D-058 (on-demand backfill, ETF holdings) · **Amended 2026-12-20 by D-108 (stream 30 stocks, poll the rest every minute) and D-109 (X: about 20 accounts within $15)** · Related decisions: D-004, D-009, D-014, D-022, D-027, D-031 to D-035, D-042 to D-044
+Status: **Approved** (2026-12-16) · Amended 2026-12-16 by D-042 (trading halts), D-044 (X cap $15, which supersedes D-036) and D-058 (on-demand backfill, ETF holdings) · **Amended 2026-12-20 by D-108 (stream 30 stocks, poll the rest every minute) and D-109 (X: about 20 accounts within $15) and D-121 (edgartools as the SEC client)** · Related decisions: D-004, D-009, D-014, D-022, D-027, D-031 to D-035, D-042 to D-044
 
 ## 1. Purpose
 C1 brings every external data source into the platform. It turns each source's data into one standard event shape, removes duplicates, and publishes the result to the event queue and the C2 store. It also watches its own sources, so a broken feed never goes unnoticed.

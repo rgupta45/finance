@@ -1,6 +1,6 @@
 # C8: Spend tracking
 
-Status: **Approved** (2026-12-20) · Related decisions: D-009, D-065, D-079, D-080, D-081, D-083, D-097 to D-102
+Status: **Approved** (2026-12-20) · **Amended 2026-12-20 by D-124 (1/3/5-year projection with the investable surplus)** · Related decisions: D-009, D-065, D-079, D-080, D-081, D-083, D-097 to D-102
 
 ## 1. Purpose
 C8 tracks spending from start to finish across every card and bank account, for each user. It produces clean, deduplicated and categorized transactions, and checks the cards themselves. It compares spending with common personal-finance guidelines, and gives C5 and C9 the numbers they need: how much can be invested, and loan details.

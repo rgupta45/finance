@@ -51,9 +51,16 @@ finance/                         # repo root (existing python-starter layout)
 │   │   ├── matching.py          # company matching (aliases, tickers, confidence)
 │   │   ├── health.py            # heartbeats, lag, first-reporter stats
 │   │   ├── watchlist.py         # auto watch list → price subscriptions
-│   │   └── adapters/            # alpaca_news.py, alpaca_bars.py, edgar_latest.py, halts.py,
+│   │   └── adapters/            # alpaca_news.py, alpaca_bars.py, edgar_latest.py (edgartools, D-121), halts.py,
 │   │                            # press_rss.py, finnhub.py, x_curated.py, reddit.py,
 │   │                            # bluesky.py, gdelt.py, fred.py, edgar_xbrl.py, openfigi.py, ...
+│   ├── quant/                   # shared maths, pure functions on arrays (D-116 to D-119)
+│   │   ├── volatility.py        # robust baseline (median/MAD), EWMA; GARCH(1,1) plug-in via `arch`
+│   │   ├── beta.py              # Kalman-filter beta, abnormal returns
+│   │   ├── gaps.py              # overnight/earnings gap distribution, percentile
+│   │   ├── validation.py        # deflated Sharpe, PBO (CSCV), minimum track-record length
+│   │   ├── correlation.py       # Ledoit-Wolf correlation, hierarchical clusters, risk contribution (D-123)
+│   │   └── scenarios.py         # block-bootstrap Monte Carlo, expected shortfall, stress replays (D-124)
 │   ├── signals/                 # C3
 │   │   ├── registry.py          # SignalPlugin protocol + registration
 │   │   ├── plugins/             # news_severity.py, price_shock.py, filing.py, halt.py,
@@ -64,9 +71,10 @@ finance/                         # repo root (existing python-starter layout)
 │   │   └── score.py             # p_buy/p_hold/p_sell
 │   ├── risk/                    # C5
 │   │   ├── holdings.py          # ledger → lots → positions (decrypting per user)
-│   │   ├── exposure.py          # stock / sector / theme / co-movement groups
+│   │   ├── exposure.py          # stock / sector / theme / co-movement groups (D-123)
+│   │   ├── scenarios.py         # weekly per-portfolio scenario + stress job (D-124)
 │   │   ├── rules.py             # holding style, caps, glide path, dip-buying
-│   │   ├── sizing.py            # ATR stop, target, ratio, size
+│   │   ├── sizing.py            # ATR stop, target, ratio, size (stop cap and gap cap, D-116)
 │   │   ├── tax.py               # lots, ST/LT, wash-sale checks
 │   │   ├── recommend.py         # RecommendationEngine
 │   │   ├── portfolios.py        # main / real test / paper benchmark
@@ -103,7 +111,7 @@ finance/                         # repo root (existing python-starter layout)
     ├── unit/  adapters/fixtures/  integration/  isolation/  e2e/
 ```
 
-**Dependency rule:** `core` ← `store` ← (`ingest`, `signals`, `risk`, `alerts`, …) ← (`jobs`, `api`).
+**Dependency rule:** `core` ← `store` ← (`ingest`, `signals`, `risk`, `alerts`, …) ← (`jobs`, `api`). `quant` depends only on `core` (and numpy/scipy) and may be used by `signals`, `risk`, `regime` and `backtest`.
 - Component packages never import each other's internals. They communicate only through repositories and queued jobs.
 - A test (`tests/unit/test_import_boundaries.py`) enforces this rule.
 
@@ -198,17 +206,25 @@ async def get_setting(key: str, scope: UserScope | None = None,
 | `match.auto_link_threshold` | 0.85 | D-041 |
 | `match.unconfirmed_alert_floor` | 0.60 | D-041 |
 | `dedupe.minhash_threshold` / `window_hours` | 0.8 / 48 | D-033 |
-| `shock.sigma_multiple` | 4.0 | C3 §4 |
+| `shock.sigma_multiple` | 4.0 (× robust MAD-based normal, on abnormal returns) | C3 §4, D-117, D-118 |
+| `shock.baseline_sessions` | 40 (allowed 20–60) | D-117, D-125 |
+| `vol.estimator` / `vol.ewma_lambda` | `ewma` / 0.94 | D-117, D-125 |
+| `beta.benchmark_default` / `beta.state_noise` | QQQ / tuned in C4 | D-118 |
 | `propagate.max_hops` / `decay` / `min_strength` | 2 / 0.5 / 0.05 | D-039 |
 | `risk.single_stock_cap` | 0.15 | D-049 |
 | `risk.theme_cap_base` / `theme_cap_bonus_max` | 0.35 / 0.25 | D-048 |
 | `risk.max_loss_per_trade` | 0.01 | D-051 |
+| `risk.max_gap_loss` / `gap_percentile` / `gap_lookback_years` | 0.03 / 0.99 / 3 | D-116 |
 | `risk.review_drawdown_longterm` | 0.25 | D-047 |
 | `risk.dip_stages` | [-0.10, -0.20, -0.30] | D-050 |
 | `risk.early_ideas_cap` / `per_position` | 0.10 / 0.03 | D-094 |
 | `alerts.cooldown_minutes` / `p2_per_hour` / `p1_ack_minutes` | 30 / 5 / 10 | D-060, D-062 |
 | `alerts.quiet_start_et` / `quiet_end_et` | 20:00 / 04:00 | D-061 |
 | `budget.total_monthly_usd` / `per_user_monthly_usd` | 64 / 10 | D-070, D-081 |
+| `backtest.min_deflated_sharpe` / `max_pbo` | 0.95 / 0.25 | D-119, D-125 |
+| `risk.comove_threshold` / `comove_lookback_days` | 0.7 / 252 | D-123 |
+| `scenario.paths` / `block_days` / `horizon_days` | 10000 / 5 / 252 | D-124 |
+| `scenario.drawdown_levels` / `es_level` | [0.20, 0.35] / 0.95 | D-124 |
 
 ### 3.4 Encryption (`core/crypto.py`)
 - **Envelope scheme (D-072, D-080):**
@@ -783,9 +799,12 @@ class RecommendationEngine:
 
 class Sizer:
     def plan(self, price: Decimal, atr14: Decimal, level: Decimal, target: Decimal,
-             portfolio_value: Decimal, caps: CapState) -> SizingPlan | Rejection:
+             portfolio_value: Decimal, caps: CapState, gap_drop: Decimal) -> SizingPlan | Rejection:
         """stop = price - k(level)*ATR; ratio = (target-price)/(price-stop);
-        reject if ratio < min_ratio(level); qty = min(max_loss/(price-stop), cap_room/price)."""
+        reject if ratio < min_ratio(level);
+        gap_drop = 99th-percentile overnight/earnings drop (quant.gaps, D-116; sector figure if history is short);
+        qty = min(max_loss/(price-stop), max_gap_loss*portfolio_value/(price*gap_drop), cap_room/price).
+        SizingPlan carries both the stop loss and the gap loss in dollars for the message."""
 
 class TaxChecker:
     def assess_sell(self, lots: list[TaxLot], qty: Decimal, now: date) -> TaxAssessment: ...
@@ -1104,6 +1123,19 @@ Every outcome is kept for the "how recommendations turned out" view and for C4's
 34. `test_e2e_severe_news_to_p1_under_60s`: the full Compose stack, with fake channels recording timestamps.
 35. `test_restore_smoke`: monthly.
 
+**Quant maths (D-116 to D-119):**
+
+36. `test_sizer_gap_cap_binds_when_gap_loss_exceeds_limit`
+37. `test_robust_baseline_not_inflated_by_prior_shock`: after one 10σ day, the next 5σ move still fires.
+38. `test_shock_uses_abnormal_return_market_wide_drop_does_not_fire`
+39. `test_kalman_beta_tracks_synthetic_beta_change`
+40. `test_deflated_sharpe_and_pbo_match_reference_values`: against values published in the original papers.
+41. `test_backtest_logs_rejected_variants`
+42. `test_comove_groups_found_across_theme_labels` (D-123)
+43. `test_risk_contributions_sum_to_portfolio_volatility`
+44. `test_block_bootstrap_is_seeded_and_reproducible` (D-124)
+45. `test_stress_replay_uses_sector_proxy_for_missing_history`
+
 ---
 
 ## 12. Slow-path components (module and table level)
@@ -1112,9 +1144,9 @@ Full LLD sections are written before each of these is built.
 
 | Component | Modules | Tables (in C2) | Queues and schedule | Key interfaces |
 |---|---|---|---|---|
-| **C4** Market phase, weights, backtests ([doc](C4-regime-weights.md)) | `regime/rules.py`, `regime/intraday.py`, `regime/event_study.py`, `regime/proposals.py`, `backtest/engine.py`, `backtest/costs.py`, `backtest/reports.py` | `market.market_regime`, `signals.signal_event_study`, `signals.signal_weight_proposal`, `signals.signal_weight_active`, `graphmeta.link_strength_proposal/active`, `backtest.run` | Nightly phase; intraday check every 5 min in session (D-089); monthly studies; backtests on request (`batch`) | `RegimeDetector.compute(date) -> Regime`; `EventStudy.run(signal_type, period) -> Study`; `BacktestEngine.run(strategy_cfg, universe, period) -> Result`, which **reuses `risk.*` rule code** |
-| **C10** Graph and discovery ([doc](C10-relationship-graph.md)) | `graphintel/extract_structured.py`, `graphintel/extract_text.py`, `graphintel/resolve.py`, `graphintel/upkeep.py`, `graphintel/themes.py`, `graphintel/discovery.py` | AGE graph `company_graph`; `graphmeta.link_evidence`, `link_review_item`, `link_edit_log`, `theme`, `theme_mention`, `discovery`, `x_watch_account` | New 8-K/news within minutes (`llm`); 10-K re-checks nightly; discovery scoring daily, digest weekly | `LinkExtractor.extract(doc) -> list[ExtractedLink]` (rejects links whose quote isn't in the source); `DiscoveryScorer.score(theme) -> DiscoveryScore` (≥ 2 independent source types) |
-| **C8** Spend ([doc](C8-spend-tracking.md)) | `spend/simplefin.py`, `spend/statements.py`, `spend/clean.py`, `spend/categorize.py`, `spend/cards.py`, `spend/health.py`, `spend/surplus.py`, `spend/firefly_sync.py` | `spend.fin_account`, `raw_txn`, `txn`, `statement_check`, `merchant_rule`, `subscription`, `guideline_setting`, `spend_health_report`, `investable_surplus` | SimpleFIN daily; Firefly sync after each import; card checks daily; reports monthly | `Cleaner.run(user) -> CleanResult`; `Categorizer.categorize(txn) -> (category, source)`, where Haiku sees the merchant text only; `SurplusCalculator.month(user) -> Surplus` |
+| **C4** Market phase, weights, backtests ([doc](C4-regime-weights.md)) | `regime/rules.py`, `regime/intraday.py`, `regime/event_study.py`, `regime/proposals.py`, `backtest/engine.py`, `backtest/costs.py`, `backtest/reports.py` (quantstats HTML; metrics from empyrical-reloaded, D-120), `backtest/validation.py` (uses `quant.validation`, D-119) | `market.market_regime`, `signals.signal_event_study`, `signals.signal_weight_proposal`, `signals.signal_weight_active`, `graphmeta.link_strength_proposal/active`, `backtest.run` | Nightly phase; intraday check every 5 min in session (D-089); monthly studies; backtests on request (`batch`) | `RegimeDetector.compute(date) -> Regime`; `EventStudy.run(signal_type, period) -> Study` (abnormal returns use the Kalman beta, D-118); `BacktestEngine.run(strategy_cfg, universe, period) -> Result`, which **reuses `risk.*` rule code** and logs every variant tried; a weight proposal is created only if `min_deflated_sharpe` and `max_pbo` pass (D-119) |
+| **C10** Graph and discovery ([doc](C10-relationship-graph.md)) | `graphintel/extract_structured.py` (edgartools for 13D/G and Exhibit 21, D-121), `graphintel/extract_text.py`, `graphintel/resolve.py`, `graphintel/upkeep.py`, `graphintel/themes.py`, `graphintel/discovery.py` | AGE graph `company_graph`; `graphmeta.link_evidence`, `link_review_item`, `link_edit_log`, `theme`, `theme_mention`, `discovery`, `x_watch_account` | New 8-K/news within minutes (`llm`); 10-K re-checks nightly; discovery scoring daily, digest weekly | `LinkExtractor.extract(doc) -> list[ExtractedLink]` (rejects links whose quote isn't in the source); `DiscoveryScorer.score(theme) -> DiscoveryScore` (≥ 2 independent source types) |
+| **C8** Spend ([doc](C8-spend-tracking.md)) | `spend/simplefin.py`, `spend/statements.py`, `spend/clean.py`, `spend/categorize.py`, `spend/cards.py`, `spend/health.py`, `spend/surplus.py`, `spend/projection.py` (D-124), `spend/firefly_sync.py` | `spend.fin_account`, `raw_txn`, `txn`, `statement_check`, `merchant_rule`, `subscription`, `guideline_setting`, `spend_health_report`, `investable_surplus` | SimpleFIN daily; Firefly sync after each import; card checks daily; reports monthly | `Cleaner.run(user) -> CleanResult`; `Categorizer.categorize(txn) -> (category, source)`, where Haiku sees the merchant text only; `SurplusCalculator.month(user) -> Surplus` |
 | **C9** Loans ([doc](C9-loan-refinance.md)) | `loans/rates.py`, `loans/maths.py`, `loans/negotiation.py`, `loans/mailbox.py`, `loans/le_parser.py`, `loans/guard.py` | `loans.loan`, `rate_series`, `refi_analysis`, `lender_contact`, `negotiation`, `negotiation_message`, `loan_offer` | FRED weekly; mailbox poll every 5 min (`poll`); analyses on change | `RefiMaths.analyze(loan, scenario) -> Analysis`; `OutboundGuard.check(text) -> ok or Blocked` (SSN, account numbers, date of birth); `Negotiation.send_approved(msg_id)` (verifies the hash of the approved text) |
 
 ---

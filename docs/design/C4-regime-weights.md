@@ -1,6 +1,6 @@
 # C4: Market phase, signal weights and backtesting
 
-Status: **Approved** (2026-12-20) · Related decisions: D-084, D-085, D-086, D-087, D-088, D-089, D-090
+Status: **Approved** (2026-12-20) · **Amended 2026-12-20 by D-117 (EWMA volatility; GARCH as a plug-in to test), D-118 (abnormal returns with a Kalman beta), D-119 (deflated Sharpe, overfitting probability, minimum track record) and D-120 (empyrical-reloaded and quantstats for metrics and reports; vectorbt excluded)** · Related decisions: D-084, D-085, D-086, D-087, D-088, D-089, D-090
 
 ## 1. Purpose
 C4 is the slow "learning" part of the system. It runs in the background, nightly or monthly, and answers three questions:

@@ -947,3 +947,108 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - All calls go through the single LLM gateway module (LLD §3.6), so moving to Amazon Bedrock later is a configuration change.
   - AWS AgentCore is not used: our Claude calls are single requests, not hosted agents.
 - **Reason:** The Anthropic API has every feature we need (including Message Batches and fallback models) at the lowest price. Bedrock lacks Message Batches and fallbacks, and AWS credits probably don't cover Claude there.
+
+### D-116: Size positions for price gaps, not only for stops (amends D-051)
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C5
+- **Source:** jump-process models (Computational-Finance-Course, lectures 5 and 11). Stock prices jump, and a stop can't protect against a gap (risk R10).
+- **Decision:**
+  - New-buy size is the smallest of:
+    - the stop-based size (1% of the portfolio lost if the stop is hit);
+    - a **gap-based size**: the position loses at most **3% of the portfolio** (a setting, by risk level) in a historical worst-case gap. The worst case is the stock's 99th-percentile overnight or earnings-day drop over the last 3 years. With less history, use the sector's figure.
+    - the caps.
+  - The recommendation shows both figures, for example: "Stop loss −$400; a gap like the worst past earnings drop −$1,900."
+  - The gap figure is measured from history in code, not from a textbook model.
+- **Reason:** It covers the Nvidia-style 40% overnight drop that the stop rule alone doesn't.
+
+### D-117: A steadier measure of "normal" volatility (refines the C3 price shock and the D-089 switch)
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C3, C4, C5
+- **Source:** robust statistics (median/MAD), EWMA/GARCH(1,1) and Kalman volatility tracking (Financial-Models-Numerical-Methods, notebooks 5.1 and 5.3; ideas only).
+- **Decision:**
+  - The C3 price/volume shock compares a move with a robust baseline: the median and median absolute deviation of same-time-of-day returns over the last 20–60 sessions.
+  - The intraday high-volatility switch (D-089) and the volatility penalty in scores use a volatility estimate that updates every day (EWMA to start). GARCH(1,1) from `arch` is a plug-in that C4 can test against it.
+  - Thresholds stay settings, so "4× normal" now means "4× a robust normal".
+- **Reason:** With a plain average, one big shock raises the baseline, and the next shock then looks smaller and may not alert.
+
+### D-118: Score moves against the market, using a beta that changes over time
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C3, C4, C5
+- **Source:** Kalman-filter regression for beta (Financial-Models-Numerical-Methods, notebook 5.1; ideas only, own code).
+- **Decision:**
+  - Each stock gets a beta against its benchmark (QQQ or the S&P 500), updated daily with a Kalman filter that starts from a rolling least-squares beta.
+  - C3 price shocks and C4 event studies use the **move relative to the market** (abnormal return = return − beta × market return).
+  - C5 shows portfolio beta and "if the Nasdaq falls 10%, the portfolio is expected to lose about $X".
+- **Reason:** A stock that falls with the whole market isn't company news. This cuts false alerts and makes the event-study weights cleaner.
+
+### D-119: Stricter checks before approving backtest results
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C4
+- **Source:** the backtest validation guide in awesome-quant, and the methods for overfitting checks (deflated Sharpe ratio, probability of backtest overfitting, minimum track-record length).
+- **Decision:**
+  - Every variant tried is logged in `backtest_run`, including the ones we reject.
+  - A proposal for new weights reports the **deflated Sharpe ratio**, which discounts the result for the number of variants tried, and the **probability that the backtest is overfit**. It goes to the owner only if both pass their thresholds (settings).
+  - The paper test reports the **minimum track-record length**: how long it must run before its result can be told apart from luck.
+- **Reason:** Trying many settings and keeping the best one makes luck look like skill.
+
+### D-120: Use existing libraries for performance metrics and reports
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C4, C7
+- **Decision:**
+  - `empyrical-reloaded` (Apache-2.0) calculates the metrics: return, volatility, Sharpe, Sortino, maximum drawdown, Calmar, and alpha/beta against QQQ and the S&P 500.
+  - `quantstats` (Apache-2.0) produces the HTML backtest and portfolio reports.
+  - Our own backtest engine (D-086) stays. **vectorbt is excluded** (Apache 2.0 with Commons Clause, which is not open source). Backtrader (GPL-3, inactive) and Backtesting.py (AGPL, one stock only) don't fit.
+- **Reason:** The metrics are standard, and well-tested libraries are less error-prone than our own versions.
+
+### D-121: Use edgartools for SEC filings
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C1, C10
+- **Decision:**
+  - `edgartools` (MIT) is the SEC EDGAR client: filing lists, 8-K items, Form 4, 13D/13G, Exhibit 21 and XBRL financials.
+  - Our adapter wraps it, so it can be replaced.
+  - SEC fair-access limits and the dedicated contact email still apply. The library is reviewed before use, like all third-party code.
+- **Reason:** It saves writing and maintaining our own EDGAR parser.
+
+### D-122: Learning from the quant repos: licence rule and optional ideas
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** all
+- **Decision:**
+  - **Financial-Models-Numerical-Methods is AGPL-3.0.** We use its ideas only and never copy its code, because copying would put the whole app under AGPL, and our licence (Q16) is still open.
+  - Computational-Finance-Course (BSD-3) is used as a reference. We use maintained libraries rather than its teaching code.
+  - **Optional, not planned for now:**
+    - streaming indicators (`talipp` MIT, or TA-Lib BSD) for the 30 streamed stocks;
+    - the expected move implied by options prices before earnings (needs a check that options data is available).
+  - Derivatives pricing (Heston, Fourier, PDE, exotic options) is out of scope unless we start using options.
+- **Reason:** Keeps the open-source rule and the licence choice clean.
+
+### D-123: Find "groups that move together" by correlation (defines the D-048 groups)
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C5, C7
+- **Source:** mean-variance and covariance ideas (Financial-Models-Numerical-Methods, notebook 7.1; ideas only), plus the portfolio libraries listed in awesome-quant.
+- **Decision:**
+  - D-048 already caps "groups of stocks that move together" at 35%, but didn't say how groups are found. Now:
+    - Nightly, build the correlation matrix of one year of daily returns, shrunk with Ledoit-Wolf (`scikit-learn`, BSD-3).
+    - Cluster the matrix hierarchically (`scipy`).
+    - Holdings whose average correlation is **0.7 or more** (a setting) form a co-movement group.
+  - The existing D-048 caps apply to these groups. No new cap is added.
+  - The dashboard shows:
+    - the groups;
+    - each holding's **share of portfolio risk**;
+    - a check that flags a group that crosses two or more themes, e.g. "NVDA, AMD, TSM and SMCI move as one group: 52% of the portfolio".
+  - The ask-ticker reply and buy recommendations show how the stock would change portfolio volatility, e.g. "adding X raises portfolio volatility from 24% to 27%".
+  - **No automatic weight optimisation:** optimisers are unstable with few stocks. The rules in C5 still decide.
+- **Reason:** Theme labels can hide concentration. This puts a number on it with standard, explainable maths.
+
+### D-124: Monte Carlo scenarios and stress tests (shown, never alerting)
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C5, C7, C8
+- **Source:** Monte Carlo simulation (Computational-Finance-Course, lecture 9). We resample real history instead of using bell-curve paths, which understate crashes.
+- **Decision:**
+  - **Weekly, per user and portfolio:**
+    - Run 10,000 one-year paths by **block bootstrap** of historical daily returns (5-day blocks), which keeps fat tails and calm/volatile spells.
+    - Results:
+      - the 5th, 50th and 95th percentile outcomes;
+      - the chance of a drawdown worse than 20% and worse than 35%;
+      - **expected shortfall** (the average loss on the worst 5% of days and months).
+  - **Stress replays:** apply 2008–09, February–March 2020 and 2022 to today's weights. Use each holding's own returns, or its sector ETF where the stock didn't exist then.
+  - **C8:** project portfolio value for 1, 3 and 5 years, adding the monthly investable surplus (D-102) and showing the same percentile range. A savings-goals feature is **not** added; that would be a separate decision.
+  - It runs as a slow-path batch job. Results appear on the dashboard and in the monthly report. They never trigger alerts or trades.
+- **Reason:** It shows the range of outcomes and what a past crash would do to today's portfolio, which one volatility number can't.
+
+### D-125: Starting values for the quant settings (confirms D-117 to D-119)
+- **Date:** 2026-12-20 · **Status:** Accepted · **Component:** C3, C4
+- **Decision:** these are the starting values. All are settings, so C4 can propose new values for owner approval, as for weights.
+  - EWMA volatility factor: **0.94** (the RiskMetrics standard).
+  - Baseline for "normal" volatility: **40 sessions** (allowed range 20–60).
+  - A weight proposal needs a deflated Sharpe probability of **at least 0.95**, and a probability of backtest overfitting of **at most 0.25**.

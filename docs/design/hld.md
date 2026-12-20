@@ -6,7 +6,7 @@
 | **Status** | Approved (design closed 2026-12-20, D-107) |
 | **Last updated** | 2026-12-20 |
 | **Reviewers** | Project owner |
-| **Detailed design** | Component docs [C0](C0-platform.md) to [C10](C10-relationship-graph.md), [decisions.md](decisions.md) (D-001 to D-107), [lld.md](lld.md) |
+| **Detailed design** | Component docs [C0](C0-platform.md) to [C10](C10-relationship-graph.md), [decisions.md](decisions.md) (D-001 to D-125), [lld.md](lld.md) |
 
 > This document summarizes the approved component designs into one architecture view. Where they disagree, the component docs and decision log win. Decision IDs (D-xxx) point into [decisions.md](decisions.md).
 
@@ -63,14 +63,15 @@ A self-hosted, multi-user personal-finance platform with two products on one sha
 |---|---|---|
 | FR-1 | Ingest news, filings, trading halts, 1-minute and daily prices, fundamentals, social posts, macro and reference data into one normalized event model, removing duplicates without hiding genuinely new stories. | C1 |
 | FR-2 | Classify news (category, severity 1–5, direction) in two stages: instant rules, then a language-model refinement. The fast path never waits for the model. | C3 |
-| FR-3 | Produce signals through plug-ins, spread them through the relationship graph (at most 2 links), and keep per-company `p_buy`/`p_hold`/`p_sell` scores with explanations. | C3 |
+| FR-3 | Produce signals through plug-ins. Price shocks are measured against a robust "normal" volatility and against the market, using a time-varying beta (D-117, D-118). Signals are spread through the relationship graph (at most 2 links), and keep per-company `p_buy`/`p_hold`/`p_sell` scores with explanations. | C3 |
 | FR-4 | Build each user's holdings from an add-only trade ledger. The ledger is seeded by CSV, updated by chat and buttons, and reconciled against monthly broker CSVs. | C2, C5, C6 |
-| FR-5 | Apply per-user risk rules: holding style, theme and single-stock caps, glide path, staged dip-buying, risk/reward and sizing, tax checks, buy reasons, the early-ideas bucket, and the investable-surplus limit. | C5 |
+| FR-5 | Apply per-user risk rules: holding style, theme and single-stock caps, glide path, staged dip-buying, risk/reward and sizing (capped for both the stop and a historical worst-case gap, D-116), concentration in groups that move together (found by correlation, D-123), tax checks, buy reasons, the early-ideas bucket, and the investable-surplus limit. | C5 |
 | FR-6 | Route alerts by urgency (P1/P2/P3/System) and channel, with quiet time based on market hours, deduplication, rate limits, acknowledgement and escalation. | C6 |
 | FR-7 | Two-way WhatsApp: trade confirmations, buttons, ask-about-any-ticker, buy reasons, commands. Only registered users' numbers are accepted. | C6 |
 | FR-8 | A multi-user web app (PWA) for portfolios, alerts, the review queue, test portfolios, settings, system health and approvals. | C7 |
+| FR-9a | Weekly Monte Carlo scenarios (block bootstrap), expected shortfall and stress replays of 2008, 2020 and 2022 per portfolio, plus a 1/3/5-year projection with the investable surplus. Shown only, never alerting (D-124). | C5, C7, C8 |
 | FR-9 | A permanent paper benchmark portfolio and a real-money test portfolio, with weekly and monthly reports. | C5 |
-| FR-10 | Daily market-phase detection, plus an intraday switch to high volatility; monthly proposals for signal weights and link strengths, applied only after user approval; on-request backtests. | C4 |
+| FR-10 | Daily market-phase detection, plus an intraday switch to high volatility; monthly proposals for signal weights and link strengths, applied only after user approval, and only once overfitting checks pass (D-119); on-request backtests. | C4 |
 | FR-11 | Keep a relationship graph built from public sources, with evidence quotes. Discover emerging themes and disruptors, with protection against hype. | C10 |
 | FR-12 | Daily spending import (SimpleFIN), monthly statement reconciliation, categorization, card intelligence, a spending-health check, and the investable surplus. | C8 |
 | FR-13 | Loan tracking, rate watching, refinance and pay-off-vs-invest maths, and email negotiation through a dedicated mailbox, with every message approved by the user. | C9 |
@@ -346,7 +347,10 @@ The full endpoint contracts are in [lld.md §8](lld.md).
 | Frontend | React + TypeScript PWA | Server-rendered pages, native app | Multi-user product and reuse; the API-first backend keeps the frontend replaceable (D-078) |
 | Spending base | Firefly III (AGPL) + our own cleaning | Building budgets ourselves; Ghostfolio | Mature budgets, rules and reports; our C2 copy keeps it replaceable (D-065, D-076) |
 | Bank data | SimpleFIN Bridge ($15/yr) + statements | Plaid, scraping | Read-only token, no stored passwords, supported by Firefly; Plaid is built for companies (D-097) |
-| Backtesting | Own engine on DuckDB | vectorbt, backtesting.py | vectorbt carries the Commons Clause (excluded); backtesting.py is single-asset; our rules are custom (D-086) |
+| Backtesting | Own engine on DuckDB | vectorbt, backtesting.py, backtrader | vectorbt carries the Commons Clause (excluded); backtesting.py is single-asset (AGPL); backtrader is GPL and inactive; our rules are custom (D-086, D-120) |
+| Performance metrics and reports | empyrical-reloaded + quantstats (Apache-2.0) | Our own code | Standard, well-tested metrics; less code to maintain (D-120) |
+| SEC filings client | edgartools (MIT) behind our adapter | Our own EDGAR parser | Already parses 8-K, Form 4, 13D/G, Exhibit 21 and XBRL; replaceable (D-121) |
+| Quant methods | Our own code for robust volatility, Kalman beta and gap sizing, based on published methods | Copying notebook code from Financial-Models-Numerical-Methods | That repo is AGPL-3.0; copying would put the app under AGPL while our licence is still open (D-122) |
 | Alerts by phone | Hosted voice API | WhatsApp calls | Business-initiated WhatsApp calls are reportedly blocked for US numbers (D-062) |
 | Domain | Free deSEC subdomain + Caddy | Route 53 now | $0 now, and an easy switch later (D-074) |
 
@@ -369,7 +373,8 @@ The full endpoint contracts are in [lld.md §8](lld.md).
   - parsers
   - deduplication (exact and near)
   - classifiers (rule stage)
-  - risk maths (sizing, stops, caps, tax lots, wash sales)
+  - risk maths (sizing, stops, gap caps, caps, tax lots, wash sales)
+  - quant maths (robust baseline, EWMA volatility, Kalman beta, abnormal returns, deflated Sharpe, overfitting probability, correlation clusters, bootstrap scenarios), checked against known reference values
   - alert routing (quiet time, cooldown, escalation)
   - refinance maths
   - redaction and blocking rules
