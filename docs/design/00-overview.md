@@ -1,6 +1,6 @@
 # Finance Platform: Design Overview
 
-Status: **Design complete** (closed 2026-12-20, D-107). All components C0–C10 are approved. Open questions in section 6 must be answered before or during the build.
+Status: **Design complete** (closed 2026-12-20, D-107). All components C0–C10 are approved. Amended 2026-12-20 by D-116 to D-122 (quant methods review, see [reuse-review.md](reuse-review.md)). Open questions in section 6 must be answered before or during the build.
 Owner: project owner. Last updated: 2026-12-20.
 Decisions are recorded in [decisions.md](decisions.md).
 

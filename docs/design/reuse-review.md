@@ -1,6 +1,6 @@
 # Reuse review: existing open-source projects
 
-Date: 2026-12-19 · Related decisions: D-065 to D-068
+Date: 2026-12-19, extended 2026-12-20 · Related decisions: D-065 to D-068, D-116 to D-122
 
 This review checks whether existing projects can save build effort. Each repository was cloned into an isolated scratch folder, and its license, README, layout, dependencies and key files were read. No code from these projects was run.
 
@@ -56,3 +56,26 @@ This review checks whether existing projects can save build effort. Each reposit
 - It is now a TypeScript command-line research assistant that needs Tauric's own data API, even when the owner's model key is used. It is not a library we can plug into our backend.
 - Its tool list (valuation, correlation, risk, filings, corporate actions) is a useful checklist for the ask-about-any-ticker feature (D-058).
 - The owner could use it separately, at a cost outside the $50 budget.
+
+## Quant methods review (2026-12-20)
+
+This second review looked for **methods and libraries**, not whole apps. Each repository was cloned into a scratch folder and its README, licence, source and notebook text were read. No code was run.
+
+| Repository | Licence | What we take | Decisions |
+|---|---|---|---|
+| [wilsonfreitas/awesome-quant](https://github.com/wilsonfreitas/awesome-quant) | None (a curated list) | Library choices and the backtest validation checklist | D-119, D-120, D-121 |
+| [LechGrzelak/Computational-Finance-Course](https://github.com/LechGrzelak/Computational-Finance-Course) | BSD-3 | Jump risk (sizing for gaps), Monte Carlo ideas; reference only | D-116, D-122 |
+| [cantaro86/Financial-Models-Numerical-Methods](https://github.com/cantaro86/Financial-Models-Numerical-Methods) | **AGPL-3.0** | Ideas only: robust statistics, Kalman beta, volatility tracking. **No code is copied** | D-117, D-118, D-122 |
+
+Licences of the libraries considered, checked on GitHub on 2026-12-20:
+
+| Library | Licence | Status |
+|---|---|---|
+| empyrical-reloaded, quantstats | Apache-2.0 | Adopted (D-120) |
+| edgartools | MIT | Adopted (D-121) |
+| arch | NCSA (permissive) | Plug-in for C4 to test (D-117) |
+| statsmodels, skfolio, Riskfolio-Lib | BSD-3 | Candidates for correlation and scenario work (not decided yet) |
+| PyPortfolioOpt, filterpy, talipp | MIT | Candidates; talipp is optional (D-122) |
+| vectorbt | Apache 2.0 + Commons Clause | **Excluded**: not open source |
+| backtrader | GPL-3.0, inactive since 2024 | Not used |
+| Backtesting.py | AGPL-3.0, one stock only | Not used |

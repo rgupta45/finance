@@ -1,6 +1,6 @@
 # C3: Signal engine
 
-Status: **Approved** (2026-12-16) · Related decisions: D-025, D-027, D-037 to D-043, D-046
+Status: **Approved** (2026-12-16) · **Amended 2026-12-20 by D-117 (robust "normal" volatility) and D-118 (moves measured against the market with a time-varying beta)** · Related decisions: D-025, D-027, D-037 to D-043, D-046
 
 ## 1. Purpose
 C3 turns events from C1 into **scored signals** and keeps each company's **buy/hold/sell score** up to date. That includes effects that spread through the relationship graph.
