@@ -6,8 +6,11 @@
 #   AWS_PROFILE=finance-owner deploy/scripts/put-secret.sh --generate <name>   # random value
 #   add --overwrite to replace an existing value.
 #
-# The value is read with hidden input (or generated here), sent to AWS over stdin, and
-# never printed, logged, or passed as a command-line argument.
+# The value is read with hidden input (or generated here) and never printed, logged, or passed
+# as a command-line argument. It does touch disk briefly: the AWS CLI can only read
+# --cli-input-json from a real file (not a pipe), so the request is written to a 0600 file in a
+# private temp directory and deleted on exit. A hard kill or power cut in that moment could
+# leave it in $TMPDIR, which only your user can read and FileVault encrypts.
 set -euo pipefail
 
 REGION="${AWS_REGION:-us-east-2}"
@@ -78,15 +81,21 @@ else
 fi
 [ -n "$value" ] || { echo "error: empty value; nothing saved." >&2; exit 1; }
 
-# Build the request as JSON on stdin so the value never appears in `ps` or shell history.
+# Build the request as JSON in a private temp file so the value never appears in `ps` or shell
+# history. (AWS CLI 2.x can't read --cli-input-json from file:///dev/stdin: "Invalid JSON received".)
+# The file is mode 0600 inside a mode-0700 directory, and is removed on any exit.
+umask 077
+req_dir=$(mktemp -d)
+trap 'rm -rf "$req_dir"' EXIT
 printf '%s' "$value" | python3 -c '
 import json, sys
 print(json.dumps({"Name": sys.argv[1], "Value": sys.stdin.read(), "Type": "SecureString",
                   "Tier": "Standard", "Overwrite": sys.argv[2] == "true"}))
-' "$PREFIX/$name" "$overwrite" |
-  aws ssm put-parameter --region "$REGION" --cli-input-json file:///dev/stdin --query Version --output text \
-    > /dev/null
+' "$PREFIX/$name" "$overwrite" > "$req_dir/request.json"
 unset value
+aws ssm put-parameter --region "$REGION" --cli-input-json "file://$req_dir/request.json" \
+  --query Version --output text > /dev/null
+rm -rf "$req_dir"
 echo "Saved $PREFIX/$name (SecureString, encrypted with the aws/ssm key)."
 
 case "$name" in
