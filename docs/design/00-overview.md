@@ -1,6 +1,6 @@
 # Finance Platform: Design Overview
 
-Status: **Design complete** (closed 2026-12-20, D-107). All components C0–C10 are approved. Amended 2026-12-20 by D-116 to D-125 (quant methods review, see [reuse-review.md](reuse-review.md)). Open questions in section 6 must be answered before or during the build.
+Status: **Design complete** (closed 2026-12-20, D-107). All components C0–C10 are approved. Amended 2026-12-20 by D-116 to D-125 (quant methods review, see [reuse-review.md](reuse-review.md)) and 2026-12-21 by D-126 to D-128 (AWS account findings, Reddit dropped). Open questions in section 6 must be answered before or during the build.
 Owner: project owner. Last updated: 2026-12-20.
 Decisions are recorded in [decisions.md](decisions.md).
 
@@ -102,10 +102,10 @@ C7 dashboard reads from C2 and the alert history
 | Q8 | Where off-server backups are stored | C0 | Answered: D-029 |
 | Q9 | Is X's live filtered stream available on pay-per-use, and what is the real read cap? | C1 | Answered: $0.005/post, 3M/month cap, stream not priced on pay-per-use. Poll about 20 accounts within $15 (D-109) |
 | Q10 | Is StockTwits API access open to new sign-ups? | C1 | Open |
-| Q11 | Do the terms of the Alpaca free news feed and the Reddit API allow personal use? | C1 | Alpaca: answered. The free plan is meant for personal use, but streams only 30 stocks (D-108). Reddit: approval needed even for personal use. Apply once, drop if refused (D-113) |
+| Q11 | Do the terms of the Alpaca free news feed and the Reddit API allow personal use? | C1 | Alpaca: answered. The free plan is meant for personal use, but streams only 30 stocks (D-108). Reddit: Data API now limited to moderation use; **dropped** (D-128) |
 | Q12 | Confirm current Claude API prices, and measure actual story volume in the first month | C3 | Prices confirmed 2026-12-20: Haiku 5.5 $0.10/$0.50, Opus 5.5 $4/$20 per million tokens; batch 50% off. Cost settings in D-114; provider in D-115; volume measured in month 1 |
 | Q14 | Confirm voice-service and phone-number prices, and whether US business WhatsApp calling changes | C6 | Answered: about $1.15/month plus 1–1.5¢/min; WhatsApp business calls still unavailable in the US. Number bought at go-live (D-112) |
-| Q15 | Confirm AWS prices, which 1-year plan type, and the starting credits for new accounts | C0 | Answered: $24.53/month without a commitment, about $14–17 on a 1-year plan; up to $200 credits. Credits first, commit at go-live (D-110) |
+| Q15 | Confirm AWS prices, which 1-year plan type, and the starting credits for new accounts | C0 | Answered: $24.53/month without a commitment, about $14–17 on a 1-year plan; up to $200 credits. Credits first, commit at go-live (D-110). Update 2026-12-21: the account is a new-experience account in us-east-2, where 1-year discounts are blocked; decide at go-live, Free plan ends Jun 20, 2027 (D-126, D-127) |
 | Q16 | License for our own code before any public release (D-082) | C7 | Open |
 | Q17 | Does SimpleFIN support each of the owner's cards and banks? Check during setup; statements are the fallback | C8 | Open |
 | Q13 | Confirm the initial risk-level settings (minimum risk/reward, stop width, volatility penalty) | C5 | Answered: accepted as written in C5 section 7 |

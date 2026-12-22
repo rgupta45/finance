@@ -1052,3 +1052,44 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - EWMA volatility factor: **0.94** (the RiskMetrics standard).
   - Baseline for "normal" volatility: **40 sessions** (allowed range 20–60).
   - A weight proposal needs a deflated Sharpe probability of **at least 0.95**, and a probability of backtest overfitting of **at most 0.25**.
+
+### D-126: The AWS account uses the new sign-up experience, in us-east-2 (amends D-069)
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C0
+- **Finding:** the account was opened through AWS's new "projects" sign-up:
+  - The project (named "Finance") is the AWS account.
+  - It is owned by an AWS Builder ID, and there is no root user.
+  - AWS manages its Organizations setup itself.
+  - **The region is assigned automatically and can't be chosen: us-east-2 (Ohio).**
+- **Checked 2026-12-21:** these are available in us-east-2: EC2 `t4g.medium` (all three zones; a test launch was approved), SSM Parameter Store, Secrets Manager, KMS, S3, and creating IAM roles.
+- **Decision:**
+  - Production runs in **us-east-2** instead of us-east-1. The latency difference (about 10–15 ms) and the price difference don't matter for our design.
+  - **Owner access:** Builder ID login with an authenticator app. The CLI uses `aws login`, which gives short-lived credentials. No long-lived access keys exist.
+  - **Claude's access:** an IAM role, `claude-readonly`, with AWS `ReadOnlyAccess` plus an explicit deny on reading secret values (Parameter Store values, Secrets Manager values, KMS decrypt). Only the owner's login can assume it. Changes are made only with the owner's login and approval.
+  - **A monthly cost budget of $30**, counted before credits, emails the project mailbox at 50%, 80% and 100% of actual spend, and when the month is forecast to go over $30.
+- **Reason:** AWS assigns the region in this account type. The access setup keeps the AI assistant unable to change resources or see secrets.
+
+### D-127: The 1-year discount is unavailable in this account type, and the Free plan ends Jun 20, 2027 (amends D-110)
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C0
+- **Finding:**
+  - AWS's managed rules for new-experience accounts **deny Reserved Instances and Savings Plans**.
+  - The Free plan has $100 of credit and ends on **Jun 20, 2027**.
+  - Switching to "advanced features" removes the restrictions but **can't be undone**.
+- **Decision:**
+  - Keep running on demand with the credits during build and paper testing, as in D-110.
+  - **Before go-live, and no later than Jun 20, 2027:** move to the Paid plan, then choose one of these:
+    - stay on demand, at about $24.53/month for the server;
+    - activate advanced features to buy the 1-year plan, at about $14–17/month.
+  - Until then, do **not** activate advanced features.
+- **Reason:** Keeps the irreversible choice until the system has proven itself, and the cost difference is about $8–10/month.
+
+### D-128: Reddit is dropped (closes the Reddit part of Q11; amends D-031, D-113)
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C1, C3
+- **Finding:**
+  - Reddit's API page says new Data API apps are for **valid moderation use cases**, and points other developers to its Developer Platform.
+  - The Developer Platform (Devvit) is for apps that run inside Reddit.
+  - Creating a self-service script app failed with "Max clients have been reached".
+- **Decision:**
+  - Reddit is removed from the phase-1 sources.
+  - We don't apply under a moderation reason, because our use isn't moderation.
+  - Social signals come from **X (curated, D-109) and Bluesky**.
+- **Reason:** Social signals have zero weight in scores (D-085), so the loss is small, and misdescribing our use would break Reddit's terms.

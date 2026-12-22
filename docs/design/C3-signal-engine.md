@@ -41,7 +41,7 @@ Every signal type is a module with the same interface:
 | **Price/volume shock** | An abnormal move, even before any news exists | The current return over 1 and 5 minutes is compared with the stock's normal volatility (e.g. more than 4× normal); volume uses relative change (R4). Fires on price alone |
 | **Filing signals** | Material SEC events | 8-K item codes map to severity, e.g. 4.02 (financials can't be relied on) is critical, 5.02 (officer change) is high, 1.01 (material agreement) is a possible deal. Several Form 4 insider sales within days are flagged |
 | **Trading halt** | An exchange halting a stock | From the halt feeds added to C1 (D-042). Always high severity; often the first sign of news |
-| **Social surge** | A sudden rise in mentions | The current mention rate compared with normal, plus tone. Uses Reddit, Bluesky and X within the X budget (D-044) |
+| **Social surge** | A sudden rise in mentions | The current mention rate compared with normal, plus tone. Uses Bluesky and X within the X budget (D-044); Reddit dropped (D-128) |
 | **Corroboration** | How much to trust a story | Independent sources in the duplicate cluster (D-033). A filing or wire story counts more than social posts |
 
 The initial **category list** and **severity scale** are settings, so categories can be added without code changes.
