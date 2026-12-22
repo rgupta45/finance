@@ -11,17 +11,45 @@ services:
       POSTGRES_USER: finance
       POSTGRES_DB: finance
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # Read by 02-roles.sh on first start to create app_migrate and app_rw.
+      APP_MIGRATE_PASSWORD: ${APP_MIGRATE_PASSWORD:?set APP_MIGRATE_PASSWORD in .env}
+      APP_RW_PASSWORD: ${APP_RW_PASSWORD:?set APP_RW_PASSWORD in .env}
     volumes:
       - pgdata:/var/lib/postgresql
       - ./postgres:/docker-entrypoint-initdb.d:ro
     ports:
       - "127.0.0.1:5432:5432"   # localhost only, for tests and psql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U finance -d finance"]
+      # Over TCP on purpose: during first start a temporary server runs the init scripts
+      # on the Unix socket only, so this passes only once the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U finance -d finance"]
       interval: 5s
       timeout: 3s
       retries: 20
     mem_limit: 1200m
+    networks: [internal]
+
+  # One-shot: applies database migrations as app_migrate, then exits. The API waits for it.
+  migrate:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: finance-api:dev
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      MIGRATE_DATABASE_URL: postgresql://app_migrate:${APP_MIGRATE_PASSWORD}@postgres:5432/finance
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    mem_limit: 300m
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     networks: [internal]
 
   api:
@@ -32,10 +60,13 @@ services:
     restart: unless-stopped
     environment:
       APP_ENV: ${APP_ENV:-dev}
-      DATABASE_URL: postgresql://finance:${POSTGRES_PASSWORD}@postgres:5432/finance
+      # app_rw: not a table owner, no BYPASSRLS, so row-level security always applies.
+      DATABASE_URL: postgresql://app_rw:${APP_RW_PASSWORD}@postgres:5432/finance
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:8000:8000"
     mem_limit: 300m

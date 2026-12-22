@@ -13,11 +13,15 @@ Needs [uv](https://docs.astral.sh/uv/) and a Docker engine
 ([Colima](https://github.com/abiosoft/colima) works: `colima start --cpu 4 --memory 6`).
 
     make setup                 # Python 3.13 deps + git hooks
-    cp .env.example .env       # then set POSTGRES_PASSWORD to a long random string
-    make up                    # Postgres 18 + Apache AGE, and the API
+    cp .env.example .env       # then fill in the three *_PASSWORD values
+    make up                    # Postgres 18 + Apache AGE, migrations, then the API
     curl localhost:8000/health
 
 `.env` is git-ignored. Never put real secrets in any tracked file: the repository is public.
+
+The app connects as `app_rw`, a role that row-level security always applies to: each user
+sees only their own rows. Migrations run as `app_migrate`. The `finance` superuser is for
+`make psql` and admin work only, and it bypasses row-level security.
 
 ## Common tasks
 

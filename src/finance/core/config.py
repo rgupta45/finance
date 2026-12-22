@@ -2,7 +2,7 @@
 
 Secrets never live in the repository. In development they come from a local `.env`
 file (git-ignored); in production the server loads them from AWS Parameter Store
-(D-071), which is added in milestone 0.2/0.3.
+(D-071), which is added in milestone 0.3.
 """
 
 from functools import lru_cache
@@ -18,11 +18,25 @@ class AppConfig(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_env: Literal["dev", "test", "prod"] = "dev"
-    database_url: SecretStr = SecretStr("postgresql://finance@localhost:5432/finance")
+    # Runtime connection: role app_rw, always subject to row-level security.
+    database_url: SecretStr = SecretStr("postgresql://app_rw@localhost:5432/finance")
+    # Migrations only: role app_migrate, which owns the tables. Never used by the API or workers.
+    migrate_database_url: SecretStr | None = None
     db_connect_timeout_s: float = 3.0
+    db_pool_size: int = 5
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_json: bool = True
 
 
 @lru_cache
 def get_config() -> AppConfig:
     """Return the process-wide configuration (cached)."""
     return AppConfig()
+
+
+def sqlalchemy_url(dsn: str) -> str:
+    """Turn a libpq-style `postgresql://` URL into one that selects the psycopg 3 driver."""
+    for prefix in ("postgresql+psycopg://", "postgresql://", "postgres://"):
+        if dsn.startswith(prefix):
+            return "postgresql+psycopg://" + dsn.removeprefix(prefix)
+    raise ValueError("database URL must start with postgresql://")

@@ -1,0 +1,21 @@
+-- Database roles (LLD 3.2). Idempotent: safe to run again on an existing database.
+-- Run by 02-roles.sh on first start, by `make db-bootstrap`, and by CI.
+-- Needs psql variables: migrate_pw, rw_pw.
+--
+--   app_migrate  owns the schemas and tables and runs migrations; never used at runtime.
+--   app_rw       used by the API and workers; not an owner, no BYPASSRLS, so RLS always applies.
+\set ON_ERROR_STOP on
+
+SELECT format('CREATE ROLE app_migrate LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', :'migrate_pw')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_migrate') \gexec
+SELECT format('CREATE ROLE app_rw LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L', :'rw_pw')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') \gexec
+
+-- Keep passwords in step with .env / Parameter Store when re-run.
+SELECT format('ALTER ROLE app_migrate PASSWORD %L', :'migrate_pw') \gexec
+SELECT format('ALTER ROLE app_rw PASSWORD %L', :'rw_pw') \gexec
+
+SELECT format('GRANT CONNECT, CREATE ON DATABASE %I TO app_migrate', current_database()) \gexec
+SELECT format('GRANT CONNECT ON DATABASE %I TO app_rw', current_database()) \gexec
+SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database()) \gexec
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
