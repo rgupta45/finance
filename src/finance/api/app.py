@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request, Response, status
 
 from finance import __version__
 from finance.core.config import get_config
+from finance.core.crypto import KeyMaterial
 from finance.core.logging import configure_logging, correlation_id
 from finance.store.health import check_database
 
@@ -19,6 +20,9 @@ def create_app() -> FastAPI:
     """Build the API app. Routes are added per milestone (LLD section 8)."""
     config = get_config()
     configure_logging(config.log_level, json_output=config.log_json)
+    # Refuse to start with bad encryption keys, and in prod with missing ones.
+    if config.app_env == "prod" or config.master_kek or config.blind_index_key:
+        KeyMaterial.from_config(config)
     app = FastAPI(title="finance", version=__version__, docs_url=None, redoc_url=None)
 
     @app.middleware("http")

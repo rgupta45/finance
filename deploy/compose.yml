@@ -62,6 +62,8 @@ services:
       APP_ENV: ${APP_ENV:-dev}
       # app_rw: not a table owner, no BYPASSRLS, so row-level security always applies.
       DATABASE_URL: postgresql://app_rw:${APP_RW_PASSWORD}@postgres:5432/finance
+      MASTER_KEK: ${MASTER_KEK:?set MASTER_KEK in .env}
+      BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?set BLIND_INDEX_KEY in .env}
     depends_on:
       postgres:
         condition: service_healthy

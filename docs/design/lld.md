@@ -239,11 +239,19 @@ async def get_setting(key: str, scope: UserScope | None = None,
 
 ```python
 class CryptoService:
-    async def encrypt(self, user_id: UUID, aad: str, plaintext: bytes) -> bytes: ...
-    async def decrypt(self, user_id: UUID, aad: str, blob: bytes) -> bytes: ...  # raises DecryptError
-    def blind_index(self, kind: str, value: str) -> bytes: ...
-    async def rotate_user_key(self, user_id: UUID) -> int: ...  # new key_version; rows re-encrypted lazily by a batch job
+    async def encrypt(self, session, user_id: UUID, aad: str, plaintext: bytes) -> bytes: ...
+    async def decrypt(self, session, user_id: UUID, aad: str, blob: bytes) -> bytes: ...  # raises DecryptError
+    def blind_index(self, kind: str, value: str) -> bytes: ...  # kinds: email, phone
+    async def rotate_user_key(self, session, user_id: UUID) -> int: ...  # new key_version; rows re-encrypted lazily by a batch job
 ```
+- **As built (0.2b), refining the above:**
+  - **Every method takes the caller's session.** DEKs are loaded through it, so `crypto.user_key`'s row-level security decides whose key a session may use. A session can't decrypt another user's data, even through a bug elsewhere.
+  - **The DEK cache is per session** (one request or one job step), bounded to 64 keys. A process-wide cache would hand out keys without that RLS check.
+  - **Authenticated data:** the 3-byte blob header is authenticated together with the caller's AAD, so a blob can't be relabelled with another key version. A wrapped DEK's AAD is `b"dek:" + user_id + key_version`, not just the user id.
+  - **Shared view (D-080):** `crypto.user_key` has a `shared_read` policy. In `shared_view` mode a viewer can load an owner's key while the owner has any unrevoked grant to them. The data tables still limit *which rows* are visible by scope.
+  - **Key rows are never deleted or overwritten.** `app_rw` may only set `retired_at`. The first key is created on first use, under a per-user advisory lock.
+  - **Blind index normalization:** emails are trimmed and lower-cased. Phones become E.164 digits without the `+` and must include the country code (8–15 digits).
+  - **Startup:** the API refuses to start with malformed keys, and in prod with missing ones. Master-key (KEK) rotation is not built yet.
 - **What is encrypted:**
   - ledger quantities, prices and fees
   - account labels and broker names
