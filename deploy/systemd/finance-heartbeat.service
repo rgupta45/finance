@@ -1,0 +1,9 @@
+[Unit]
+Description=Finance: health, disk and memory check, then ping healthchecks.io
+
+[Service]
+Type=oneshot
+ExecStart=/opt/finance/deploy/scripts/heartbeat.sh
+TimeoutStartSec=50
+NoNewPrivileges=yes
+PrivateTmp=yes

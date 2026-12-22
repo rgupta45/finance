@@ -1,0 +1,10 @@
+[Unit]
+Description=Finance: weekly OS security updates (D-073)
+
+[Timer]
+OnCalendar=Sun *-*-* 05:00:00 America/New_York
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

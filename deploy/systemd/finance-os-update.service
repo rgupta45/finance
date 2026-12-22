@@ -1,0 +1,13 @@
+[Unit]
+Description=Finance: install OS security updates from the latest Amazon Linux 2023 release
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# AL2023 locks its repositories to the release the instance launched with; security fixes
+# ship in newer releases, so plain dnf-automatic would find nothing. --releasever=latest
+# moves to the newest release, security updates only. Kernel updates apply on reboot.
+ExecStart=/usr/bin/dnf -y -q upgrade --releasever=latest --security
+ExecStartPost=-/bin/sh -c 'needs-restarting -r >/dev/null || echo "reboot needed for kernel/core updates"'
+Nice=10

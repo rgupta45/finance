@@ -1,0 +1,11 @@
+[Unit]
+Description=Finance: point the DuckDNS subdomain at this server
+Wants=network-online.target
+After=network-online.target finance-secrets.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/opt/finance/deploy/scripts/fetch-secrets.sh --if-missing
+ExecStart=/opt/finance/deploy/scripts/duckdns-update.sh
+NoNewPrivileges=yes
+PrivateTmp=yes

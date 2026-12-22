@@ -1,0 +1,66 @@
+# Caddy for the production server. DOMAIN is the DuckDNS subdomain (x.duckdns.org).
+# Because the site address is a hostname, Caddy gets a Let's Encrypt certificate itself
+# and permanently redirects every http:// request to https://; HSTS below then tells
+# browsers never to try plain HTTP again.
+{
+	admin off
+	# No email: Let's Encrypt doesn't require one, and we don't publish a personal address.
+
+	# Error entries (e.g. a 502 while the api restarts) go to the default logger, not the
+	# site's access log, so they need the same filters: no query strings, masked IPs.
+	log default {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp \?.* ?[redacted]
+				request>headers delete
+				request>remote_ip ip_mask 16 32
+				request>client_ip ip_mask 16 32
+			}
+		}
+	}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	request_body {
+		max_size 1MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		-Server
+		-Via
+	}
+
+	# Never expose API docs or internal endpoints, even if a later change enables them.
+	@internal path /docs /docs/* /redoc /redoc/* /openapi.json /metrics /metrics/*
+	respond @internal 404
+
+	reverse_proxy api:8000 {
+		header_up -X-Forwarded-Host
+	}
+
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				# Caddy already redacts Authorization and Cookie headers. Also drop query
+				# strings (webhook verify tokens, signatures) and mask client IPs.
+				request>uri regexp \?.* ?[redacted]
+				request>headers delete
+				resp_headers delete
+				request>remote_ip ip_mask 16 32
+				request>client_ip ip_mask 16 32
+			}
+		}
+	}
+}

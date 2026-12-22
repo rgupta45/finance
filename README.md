@@ -11,6 +11,7 @@ Design docs are in [`docs/design/`](docs/design/). Start with the
 
 Needs [uv](https://docs.astral.sh/uv/) and a Docker engine
 ([Colima](https://github.com/abiosoft/colima) works: `colima start --cpu 4 --memory 6`).
+The backup/restore tests also need `flock` (Linux has it; on macOS: `brew install flock`).
 
     make setup                 # Python 3.13 deps + git hooks
     cp .env.example .env       # then fill in the three *_PASSWORD values
@@ -37,3 +38,10 @@ sees only their own rows. Migrations run as `app_migrate`. The `finance` superus
 (database access), `quant` (pure maths), then the components (`ingest`, `signals`, `risk`,
 `alerts`, ...), and the entry points `api` and `jobs`. A unit test enforces which packages
 may import which.
+
+## Production
+
+The server runs the same images with `deploy/compose.prod.yml` on top (Caddy for HTTPS, no
+other open ports). Deploys, backups (restic to Cloudflare R2), restore tests and heartbeats
+are scripts in `deploy/scripts/` driven by systemd timers in `deploy/systemd/`. See the
+[server operations runbook](docs/runbooks/server-ops.md).

@@ -1,0 +1,95 @@
+# Production override for the EC2 server (milestone 0.3). Used together with compose.yml:
+#
+#   docker compose --env-file /run/finance/app.env \
+#     -f deploy/compose.yml -f deploy/compose.prod.yml up -d --wait
+#
+# - Images come from ECR by commit sha (FINANCE_IMAGE, set by deploy.sh); nothing is built here.
+# - Secrets are only interpolated into the services that need them; there is no shared
+#   env_file, so each container sees only its own secrets.
+# - Only Caddy publishes ports (80/443). Postgres and the API are reachable only on the
+#   internal Docker network.
+# Needs Docker Compose >= 2.24 for `!reset`.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"   # ~30 days of logs (LLD 3.8)
+    max-file: "10"
+
+services:
+  postgres:
+    ports: !reset []
+    # Keep the image's own AGE preload (its CMD) when adding tuning flags: without it,
+    # app_rw (not a superuser) can't load AGE and graph queries fail.
+    command: ["postgres", "-c", "shared_preload_libraries=age",
+              "-c", "shared_buffers=384MB", "-c", "max_connections=60"]
+    logging: *logging
+
+  migrate:
+    build: !reset null
+    image: ${FINANCE_IMAGE:?set FINANCE_IMAGE (deploy.sh does this)}
+    pull_policy: missing
+    environment:
+      APP_ENV: prod
+    logging: *logging
+
+  api:
+    build: !reset null
+    image: ${FINANCE_IMAGE:?set FINANCE_IMAGE (deploy.sh does this)}
+    pull_policy: missing
+    # Trusting X-Forwarded-* from any peer is safe only because the api publishes no
+    # ports (see `ports: !reset []` below): the sole thing that can reach it is Caddy on
+    # the internal Docker network. If the api is ever published, restrict this to Caddy.
+    command: ["uvicorn", "finance.api.app:create_app", "--factory", "--host", "0.0.0.0",
+              "--port", "8000", "--workers", "2", "--proxy-headers",
+              "--forwarded-allow-ips", "*", "--no-access-log"]
+    # --no-access-log: uvicorn would log real client IPs and full query strings (webhook
+    # tokens). Caddy writes the access log instead, with queries removed and IPs masked.
+    ports: !reset []
+    environment:
+      APP_ENV: prod
+      MASTER_KEK: ${MASTER_KEK:?missing in /run/finance/app.env}
+      BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?missing in /run/finance/app.env}
+    logging: *logging
+
+  worker:
+    build: !reset null
+    image: ${FINANCE_IMAGE:?set FINANCE_IMAGE (deploy.sh does this)}
+    pull_policy: missing
+    environment:
+      APP_ENV: prod
+      MASTER_KEK: ${MASTER_KEK:?missing in /run/finance/app.env}
+      BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?missing in /run/finance/app.env}
+    logging: *logging
+
+  # HTTPS for the DuckDNS subdomain. Certificates come from Let's Encrypt via the HTTP-01 /
+  # TLS-ALPN challenges on ports 80/443, so no DNS token is needed here. Port 80 only
+  # answers those challenges and redirects everything else to HTTPS.
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?missing in /run/finance/app.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"   # HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data       # certificates and ACME account
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 64m
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    networks: [internal]
+    logging: *logging
+
+volumes:
+  caddy_data:
+  caddy_config:
