@@ -54,6 +54,9 @@ jobs:
       ADMIN_DATABASE_URL: postgresql://finance:ci-only-throwaway@localhost:5432/finance  # gitleaks:allow
       MIGRATE_DATABASE_URL: postgresql://app_migrate:ci-migrate-throwaway@localhost:5432/finance  # gitleaks:allow
       DATABASE_URL: postgresql://app_rw:ci-rw-throwaway@localhost:5432/finance  # gitleaks:allow
+      # Fixed, obviously fake keys (all 0x01 / all 0x02 bytes) for the test database only.
+      MASTER_KEK: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=  # gitleaks:allow
+      BLIND_INDEX_KEY: AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=  # gitleaks:allow
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -32,6 +32,8 @@ check: lint typecheck test ## Everything CI runs except integration tests
 
 up:              ## Start Postgres + AGE, ensure DB roles, run migrations, start the API
 	@test -f .env || (echo "Copy .env.example to .env and fill in the *_PASSWORD values first." && exit 1)
+	@grep -qE '^MASTER_KEK=.+' .env && grep -qE '^BLIND_INDEX_KEY=.+' .env || \
+	  (echo "Set MASTER_KEK and BLIND_INDEX_KEY in .env (see .env.example for how to generate them)." && exit 1)
 	$(COMPOSE) up -d --wait postgres
 	@# Roles are created on first start; this also covers volumes made before they existed.
 	@$(MAKE) --no-print-directory db-bootstrap >/dev/null

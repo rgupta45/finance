@@ -23,6 +23,10 @@ class AppConfig(BaseSettings):
     # Migrations only: role app_migrate, which owns the tables. Never used by the API or workers.
     migrate_database_url: SecretStr | None = None
     db_connect_timeout_s: float = 3.0
+    # Envelope encryption (LLD 3.4). Base64 of 32 random bytes each. Required in prod;
+    # in dev and test they are needed only once something encrypts.
+    master_kek: SecretStr | None = None
+    blind_index_key: SecretStr | None = None
     db_pool_size: int = 5
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_json: bool = True
