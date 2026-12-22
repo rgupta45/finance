@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
+import anthropic
+import httpx2
 import pytest
 from pydantic import BaseModel, ValidationError
 
@@ -17,6 +19,7 @@ from finance.core.errors import (
     PIIBlockedError,
 )
 from finance.core.llm import (
+    PRICES,
     AnonymizedContext,
     LLMGateway,
     PublicText,
@@ -82,6 +85,9 @@ def test_anonymized_context_accepts_relative_figures() -> None:
         {"labels": {"broker": "Charles Schwab"}},  # not an enum-like token
         {"notes": {"thesis": "bought $5,000 more"}},
         {"notes": {"thesis": "about 2000 dollars"}},
+        {"notes": {"thesis": "put in USD 5,000 after bonus"}},
+        {"notes": {"thesis": "Rs. 40,000 more"}},
+        {"notes": {"thesis": "added 4 lakh in March"}},
         {"notes": {"thesis": "ask jane@example.com"}},
         {"notes": {"thesis": "acct 000123456789"}},
         {"tickers": ("not a ticker",)},
@@ -127,6 +133,7 @@ class MemoryBudget(BudgetGuard):
         self.open: dict[int, Decimal] = {}
         self.settled: dict[int, Decimal] = {}
         self.released: list[int] = []
+        self.estimates: dict[int, Decimal] = {}
 
     async def reserve(self, service: str, user_id: UUID | None, est_usd: Decimal) -> Reservation:
         spent = sum(self.open.values()) + sum(self.settled.values())
@@ -134,6 +141,7 @@ class MemoryBudget(BudgetGuard):
             raise BudgetExceededError("total", self.cap, spent + est_usd)
         rid = len(self.open) + len(self.settled) + len(self.released) + 1
         self.open[rid] = est_usd
+        self.estimates[rid] = est_usd
         from datetime import date
 
         return Reservation(rid, service, user_id, date(2026, 12, 1), est_usd)
@@ -174,7 +182,7 @@ async def _call(gw: LLMGateway, text: str = "Acme cuts guidance.", **kw: Any) ->
 async def test_successful_call_is_metered_at_actual_cost() -> None:
     budget = MemoryBudget()
     msgs = FakeMessages(response=_response(parsed=Verdict(severity=4)))
-    gw = LLMGateway(budget, FakeClient(msgs))
+    gw = LLMGateway(budget, FakeClient(msgs), prices=PRICES.default)
     result = await _call(gw, user_id=uuid4())
     assert result.output.severity == 4
     # 1000 in * 0.10/M + 200 out * 0.50/M
@@ -190,7 +198,7 @@ async def test_successful_call_is_metered_at_actual_cost() -> None:
 async def test_pii_is_blocked_before_any_reservation_or_send() -> None:
     budget = MemoryBudget()
     msgs = FakeMessages(response=_response(parsed=Verdict(severity=1)))
-    gw = LLMGateway(budget, FakeClient(msgs))
+    gw = LLMGateway(budget, FakeClient(msgs), prices=PRICES.default)
     with pytest.raises(PIIBlockedError):
         await gw.structured(
             task="t",
@@ -203,7 +211,7 @@ async def test_pii_is_blocked_before_any_reservation_or_send() -> None:
 
 
 async def test_plain_str_is_rejected_where_public_text_is_required() -> None:
-    gw = LLMGateway(MemoryBudget(), FakeClient(FakeMessages()))
+    gw = LLMGateway(MemoryBudget(), FakeClient(FakeMessages()), prices=PRICES.default)
     with pytest.raises(TypeError):
         await gw.structured(
             task="t",
@@ -216,36 +224,76 @@ async def test_plain_str_is_rejected_where_public_text_is_required() -> None:
 
 async def test_budget_exceeded_means_nothing_is_sent() -> None:
     msgs = FakeMessages(response=_response(parsed=Verdict(severity=1)))
-    gw = LLMGateway(MemoryBudget(cap=Decimal("0")), FakeClient(msgs))
+    gw = LLMGateway(MemoryBudget(cap=Decimal("0")), FakeClient(msgs), prices=PRICES.default)
     with pytest.raises(BudgetExceededError):
         await _call(gw)
     assert msgs.calls == []
 
 
-async def test_sdk_error_releases_the_reservation() -> None:
+async def test_api_error_status_releases_the_reservation() -> None:
+    """The API answered with an error (e.g. 529 overloaded): nothing was billed."""
+    response = httpx2.Response(529, request=httpx2.Request("POST", "https://api.invalid/v1"))
+    error = anthropic.APIStatusError("overloaded", response=response, body=None)
     budget = MemoryBudget()
-    gw = LLMGateway(budget, FakeClient(FakeMessages(error=TimeoutError("slow"))))
-    with pytest.raises(LLMError):
+    gw = LLMGateway(budget, FakeClient(FakeMessages(error=error)), prices=PRICES.default)
+    with pytest.raises(LLMError, match="HTTP 529"):
         await _call(gw)
     assert budget.released == [1] and budget.settled == {}
 
 
+async def test_timeout_is_counted_at_the_estimate() -> None:
+    """A timeout may come after the server did (and billed) the work: over-count, not under."""
+    budget = MemoryBudget()
+    gw = LLMGateway(
+        budget, FakeClient(FakeMessages(error=TimeoutError("slow"))), prices=PRICES.default
+    )
+    with pytest.raises(LLMError):
+        await _call(gw)
+    assert budget.released == []
+    (charged,) = budget.settled.values()
+    assert charged == budget.estimates[1] > 0
+
+
+async def test_unrounded_percentages_are_not_mistaken_for_account_numbers() -> None:
+    ctx = AnonymizedContext(numbers={"weight_pct": 100 * 317 / 4523})
+    assert ctx.numbers["weight_pct"] == 7.0086
+    msgs = FakeMessages(response=_response(parsed=Verdict(severity=2)))
+    gw = LLMGateway(MemoryBudget(), FakeClient(msgs), prices=PRICES.default)
+    await gw.structured(
+        task="explain",
+        model="claude-haiku-5-5",
+        instructions="Explain.",
+        output=Verdict,
+        context=ctx,
+    )
+    assert len(msgs.calls) == 1
+
+
+async def test_masked_public_text_is_not_blocked_again() -> None:
+    msgs = FakeMessages(response=_response(parsed=Verdict(severity=2)))
+    gw = LLMGateway(MemoryBudget(), FakeClient(msgs), prices=PRICES.default)
+    await _call(gw, text="Token: SOL rallies 12% after ETF approval.")
+    assert "[REDACTED]" in msgs.calls[0]["messages"][0]["content"]
+
+
 async def test_refusal_is_charged_and_raised() -> None:
     budget = MemoryBudget()
-    gw = LLMGateway(budget, FakeClient(FakeMessages(response=_response(stop="refusal"))))
+    gw = LLMGateway(
+        budget, FakeClient(FakeMessages(response=_response(stop="refusal"))), prices=PRICES.default
+    )
     with pytest.raises(LLMRefusedError):
         await _call(gw)
     assert list(budget.settled.values()) == [Decimal("0.0002")]
 
 
 async def test_unknown_model_has_no_price() -> None:
-    gw = LLMGateway(MemoryBudget(), FakeClient(FakeMessages()))
+    gw = LLMGateway(MemoryBudget(), FakeClient(FakeMessages()), prices=PRICES.default)
     with pytest.raises(LLMError, match="no price"):
         gw.estimate_usd("claude-unknown", 100, 100)
 
 
 def test_estimate_is_an_upper_bound_on_cost() -> None:
-    gw = LLMGateway(MemoryBudget(), FakeClient(FakeMessages()))
+    gw = LLMGateway(MemoryBudget(), FakeClient(FakeMessages()), prices=PRICES.default)
     est = gw.estimate_usd("claude-opus-5-5", prompt_chars=3000, max_tokens=500)
     usage = SimpleNamespace(input_tokens=800, output_tokens=500)
     assert est >= gw.cost_usd("claude-opus-5-5", usage)

@@ -26,10 +26,12 @@ from decimal import Decimal
 from typing import Any, Literal, Protocol, cast
 from uuid import UUID
 
+import anthropic
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from finance.core.budget import BudgetGuard, Service
 from finance.core.config import get_config
+from finance.core.db import shared_session
 from finance.core.errors import (
     LLMError,
     LLMRefusedError,
@@ -37,7 +39,7 @@ from finance.core.errors import (
     UnsafeContextError,
 )
 from finance.core.logging import find_sensitive, redact
-from finance.core.settings import REGISTRY, Scope, SettingDef
+from finance.core.settings import REGISTRY, Scope, SettingDef, get_setting
 
 log = logging.getLogger(__name__)
 
@@ -145,7 +147,10 @@ _FORBIDDEN_KEY = re.compile(
     r"|name|email|phone|address)"
 )
 _CURRENCY = re.compile(
-    r"[$€£₹¥]\s?\d|\b\d[\d,.]*\s?(?:usd|dollars?|eur|euros?|inr|rupees?|gbp|pounds?)\b",
+    r"[$€£₹¥]\s?\d"  # $5,000
+    r"|\b(?:usd|eur|inr|gbp|rs\.?)\s?\d"  # USD 5,000 / Rs. 40,000
+    r"|\b\d[\d,.]*\s?(?:usd|dollars?|bucks|grand|eur|euros?|inr|rupees?|gbp|pounds?"
+    r"|lakhs?|lacs?|crores?|cr)\b",  # 5000 dollars / 4 lakh
     re.IGNORECASE,
 )
 
@@ -184,6 +189,13 @@ class AnonymizedContext(BaseModel):
             if _FORBIDDEN_KEY.search(key):
                 raise UnsafeContextError(f"key looks like money or identity: {key!r}")
         return v
+
+    @field_validator("numbers")
+    @classmethod
+    def _round(cls, v: dict[str, float]) -> dict[str, float]:
+        # Full float precision (7.008622595622374) would trip the long-number PII rule, and
+        # Claude needs no more than 4 decimals of a percentage or ratio.
+        return {key: round(float(n), 4) for key, n in v.items()}
 
     @field_validator("labels")
     @classmethod
@@ -234,8 +246,6 @@ class LLMResult[T: BaseModel]:
 
 def default_client() -> LLMClient:
     """The real Anthropic client. Raises LLMError until ANTHROPIC_API_KEY is configured."""
-    import anthropic
-
     config = get_config()
     if config.anthropic_api_key is None:
         raise LLMError("ANTHROPIC_API_KEY is not configured")
@@ -261,27 +271,46 @@ class LLMGateway:
     ) -> None:
         self._budget = budget
         self._client = client
-        self._prices = prices if prices is not None else PRICES.default
+        self._fixed_prices = prices  # tests pin prices; otherwise read the setting per call
 
     def _client_or_default(self) -> LLMClient:
         if self._client is None:
             self._client = default_client()
         return self._client
 
-    def _price(self, model: str) -> dict[str, Decimal]:
+    async def current_prices(self) -> dict[str, dict[str, Decimal]]:
+        """Prices from the `llm.prices_usd_per_mtok` setting (admin-editable)."""
+        if self._fixed_prices is not None:
+            return self._fixed_prices
+        async with shared_session(self._budget.engine) as s:
+            prices: dict[str, dict[str, Decimal]] = await get_setting(s, PRICES.key)
+            return prices
+
+    def _price(
+        self, model: str, prices: dict[str, dict[str, Decimal]] | None = None
+    ) -> dict[str, Decimal]:
+        table = prices if prices is not None else (self._fixed_prices or PRICES.default)
         try:
-            return self._prices[model]
+            return table[model]
         except KeyError:
             raise LLMError(f"no price configured for model {model!r}") from None
 
-    def estimate_usd(self, model: str, prompt_chars: int, max_tokens: int) -> Decimal:
+    def estimate_usd(
+        self,
+        model: str,
+        prompt_chars: int,
+        max_tokens: int,
+        prices: dict[str, dict[str, Decimal]] | None = None,
+    ) -> Decimal:
         """Upper-bound cost: every prompt char a third of a token, full max_tokens output."""
-        p = self._price(model)
+        p = self._price(model, prices)
         in_tokens = Decimal(prompt_chars // _CHARS_PER_TOKEN_ESTIMATE + 1)
         return (in_tokens * p["input"] + Decimal(max_tokens) * p["output"]) / _MTOK
 
-    def cost_usd(self, model: str, usage: Any) -> Decimal:
-        p = self._price(model)
+    def cost_usd(
+        self, model: str, usage: Any, prices: dict[str, dict[str, Decimal]] | None = None
+    ) -> Decimal:
+        p = self._price(model, prices)
         cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
         cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
         return (
@@ -332,19 +361,31 @@ class LLMGateway:
         if effort is not None:
             kwargs["output_config"] = {"effort": effort}
 
-        est = self.estimate_usd(model, len(instructions) + len(content), max_tokens)
+        prices = await self.current_prices()
+        est = self.estimate_usd(model, len(instructions) + len(content), max_tokens, prices)
         async with self._budget.charge(Service.CLAUDE, user_id, est) as charge:
             try:
                 response = await self._client_or_default().messages.parse(**kwargs)
             except LLMError:
                 raise
-            except Exception as exc:  # SDK errors: the call wasn't billed
+            except anthropic.APIStatusError as exc:
+                # The API answered with an error status (4xx, 429, 5xx): nothing was billed,
+                # so leaving the block releases the reservation.
+                log.warning(
+                    "llm call rejected: task=%s model=%s status=%s", task, model, exc.status_code
+                )
+                raise LLMError(f"{task}: HTTP {exc.status_code}") from None
+            except Exception as exc:
+                # A timeout, a dropped connection or an unparseable answer may come after the
+                # server has already done (and billed) the work. Count the estimate, so the
+                # caps over-count rather than under-count.
+                charge.set_actual(est, {"model": model, "task": task, "billing": "estimated"})
                 log.warning(
                     "llm call failed: task=%s model=%s error=%s", task, model, type(exc).__name__
                 )
                 raise LLMError(f"{task}: {type(exc).__name__}") from None
             usage = response.usage
-            cost = self.cost_usd(model, usage)
+            cost = self.cost_usd(model, usage, prices)
             charge.set_actual(
                 cost,
                 {

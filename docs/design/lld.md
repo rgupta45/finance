@@ -279,6 +279,8 @@ class BudgetGuard:
   - **Other users' spend:** RLS hides other users' ledger rows. Totals come from `ops.budget_month_spend(month, service)`, a `SECURITY DEFINER` function that returns only sums, never rows: everyone's total, the service total, and the session user's own figures.
   - **Shared costs** (`user_id` NULL, e.g. X polling for everyone) are visible to all users, but only unscoped system jobs may write them.
   - **The 80% warning** is returned on the reservation and logged. C6 turns it into a System alert.
+  - **Stale reservations:** a reservation still open after 15 minutes (a crashed or killed call) stops counting toward caps.
+  - **Failed calls:** an error status from the API releases the reservation. A timeout or an unusable answer is settled at the estimate, because the server may already have billed it.
 - **Use:** `async with guard.charge(Service.CLAUDE, user_id, est) as r:` wraps every paid call.
 - **On `BudgetExceeded`,** callers take their documented fallback:
   - rules-only classification

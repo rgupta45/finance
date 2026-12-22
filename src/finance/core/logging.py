@@ -22,6 +22,7 @@ current_user_ref: ContextVar[str | None] = ContextVar("current_user_ref", defaul
 MASK = "[REDACTED]"
 
 # Order matters: whole-token patterns run before the generic digit and email rules.
+# Values already masked ([REDACTED]) are skipped, so redacted text isn't flagged again.
 # (kind, pattern, replacement). `kind` names what was found, for the LLM PII guard.
 _PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     # SimpleFIN access URLs carry credentials: drop the whole URL.
@@ -40,7 +41,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
         "authorization",
         re.compile(
-            r"(?P<k>authorization[\"']?\s*[:=]\s*[\"']?)(?:bearer\s+|basic\s+)?[^\s\"',}]+",
+            r"(?P<k>authorization[\"']?\s*[:=]\s*[\"']?)(?:bearer\s+|basic\s+)?(?!\[REDACTED\])[^\s\"',}]+",
             re.IGNORECASE,
         ),
         rf"\g<k>{MASK}",
@@ -50,7 +51,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         "secret_assignment",
         re.compile(
             r"(?P<k>\b(?:api[_-]?key|token|secret|password|passwd|pwd)[\"']?\s*[:=]\s*[\"']?)"
-            r"[^\s\"',}]+",
+            r"(?!\[REDACTED\])[^\s\"',}]+",
             re.IGNORECASE,
         ),
         rf"\g<k>{MASK}",

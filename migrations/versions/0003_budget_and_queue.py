@@ -1,11 +1,8 @@
 """Budget caps and ledger (LLD 3.5, 4.7) and the Procrastinate job queue schema (LLD 2.2).
 
 Revision ID: 0003
-Revises: 0001
+Revises: 0002
 Create Date: 2026-12-22
-
-Numbering: 0002 (encryption) is being built in parallel. Whichever merges second
-repoints its down_revision so the chain stays linear.
 """
 
 from collections.abc import Sequence
@@ -16,11 +13,12 @@ from alembic import op
 from finance.store.rls import CURRENT_USER_ID, enable_rls_sql
 
 revision: str = "0003"
-down_revision: str | None = "0001"
+down_revision: str | None = "0002"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 ME = CURRENT_USER_ID
+STALE_RESERVATION_MINUTES = 15
 PROCRASTINATE_SQL = Path(__file__).resolve().parents[1] / "sql" / "procrastinate_3.12.0.sql"
 
 # Who may see and write budget rows:
@@ -96,6 +94,9 @@ def upgrade() -> None:
         ]
     )
 
+    # A reservation still open after STALE_RESERVATION_MINUTES belongs to a call that
+    # crashed or was killed: it stops counting, so one lost worker can't block a service
+    # until the 1st. (A Claude call times out after 20 s x 3 attempts.)
     # The total and per-service caps cover everyone's spend, but RLS hides other users'
     # rows. This function returns sums only, never rows, and only the session's own user
     # sums, so a member learns the household total but not who spent what.
@@ -115,7 +116,10 @@ def upgrade() -> None:
                 COALESCE(sum(l.usd) FILTER (WHERE l.service = p_service
                                               AND l.user_id = {ME}), 0)
               FROM ops.budget_ledger l
-              WHERE l.month = p_month AND l.status IN ('reserved', 'settled')
+              WHERE l.month = p_month
+                AND (l.status = 'settled'
+                     OR (l.status = 'reserved'
+                         AND l.at > now() - interval '{STALE_RESERVATION_MINUTES} minutes'))
             $$
             """,
             "REVOKE ALL ON FUNCTION ops.budget_month_spend(DATE, TEXT) FROM PUBLIC",

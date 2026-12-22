@@ -137,6 +137,11 @@ class BudgetGuard:
         self._registry = registry
         self._now = now
 
+    @property
+    def engine(self) -> AsyncEngine | None:
+        """The engine used for budget and settings reads (None = the process default)."""
+        return self._engine
+
     @asynccontextmanager
     async def _session(self, user_id: UUID | None) -> AsyncIterator[AsyncSession]:
         # Per-user charges run as a system worker for that user; shared charges unscoped.

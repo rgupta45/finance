@@ -93,6 +93,9 @@ services:
       APP_ENV: ${APP_ENV:-dev}
       DATABASE_URL: postgresql://app_rw:${APP_RW_PASSWORD}@postgres:5432/finance
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Workers decrypt per-user data (C5, C6), so they need the same keys as the API.
+      MASTER_KEK: ${MASTER_KEK:-}
+      BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy

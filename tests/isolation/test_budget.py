@@ -192,3 +192,70 @@ async def test_gateway_records_actual_cost_in_the_ledger(rw: AsyncEngine) -> Non
             )
         ).one()
         assert tuple(row) == ("settled", Decimal("0.0003"), "classify_news")
+
+
+async def test_stale_reservations_stop_counting(rw: AsyncEngine) -> None:
+    """A reservation left open by a crashed call doesn't block the service all month."""
+    user = await create_user(rw)
+    guard = _guard(rw, claude="3")
+    month = b.month_of(guard._now())
+    async with scoped_session(UserScope(user), rw) as s:
+        await s.execute(
+            text(
+                "INSERT INTO ops.budget_ledger (at, service, user_id, month, est_usd, usd, status) "
+                "VALUES (now() - interval '1 hour', 'claude', :u, :m, 3, 3, 'reserved')"
+            ),
+            {"u": user, "m": month},
+        )
+    await guard.reserve(Service.CLAUDE, user, Decimal("2"))  # would fail if the stale 3 counted
+
+
+async def test_gateway_uses_admin_set_prices(rw: AsyncEngine) -> None:
+    from finance.core.llm import PRICES
+    from finance.core.settings import set_setting
+
+    user = await create_user(rw)
+    usage = SimpleNamespace(
+        input_tokens=1_000_000,
+        output_tokens=0,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+    )
+
+    class Messages:
+        async def parse(self, **_: Any) -> Any:
+            return SimpleNamespace(
+                stop_reason="end_turn", parsed_output=Verdict(severity=1), usage=usage
+            )
+
+    custom = {
+        **PRICES.default,
+        "claude-haiku-5-5": {
+            "input": Decimal("1"),
+            "output": Decimal("1"),
+            "cache_read": Decimal("0"),
+            "cache_write": Decimal("0"),
+        },
+    }
+    async with scoped_session(UserScope(user), rw) as s:
+        await set_setting(s, PRICES.key, custom, scope="installation", actor_id=user)
+    try:
+        gw = LLMGateway(
+            _guard(rw, claude="100", per_user="100", total="100"),
+            SimpleNamespace(messages=Messages()),
+        )
+        out = await gw.structured(
+            task="t",
+            model="claude-haiku-5-5",
+            instructions="Rate.",
+            output=Verdict,
+            text=PublicText("Acme."),
+            user_id=user,
+        )
+        assert out.cost_usd == Decimal("1")  # 1M input tokens at the admin price of $1/M
+    finally:
+        async with scoped_session(UserScope(user), rw) as s:
+            await s.execute(
+                text("DELETE FROM ops.setting WHERE scope = 'installation' AND key = :k"),
+                {"k": PRICES.key},
+            )

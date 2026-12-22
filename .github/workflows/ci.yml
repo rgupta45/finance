@@ -71,8 +71,10 @@ jobs:
           psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 \
             -v migrate_pw=ci-migrate-throwaway -v rw_pw=ci-rw-throwaway \
             -f deploy/postgres/roles.psql
-      - name: Migrations (up, down, up again)
+      - name: Migrations (single head; up, down, up again)
         run: |
+          # Two PRs adding migrations off the same parent would leave two heads.
+          test "$(uv run alembic heads | wc -l)" -eq 1 || { uv run alembic heads; exit 1; }
           uv run alembic upgrade head
           uv run alembic downgrade base
           uv run alembic upgrade head
