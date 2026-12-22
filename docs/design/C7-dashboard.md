@@ -1,6 +1,6 @@
 # C7: Dashboard (web app)
 
-Status: **Approved** (2026-12-19) · **Amended 2026-12-20 by D-123 (co-movement groups and risk share) and D-124 (scenarios and stress tests)** · Related decisions: D-012, D-045, D-055, D-066, D-075 to D-083
+Status: **Approved** (2026-12-19) · **Amended 2026-12-20 by D-123 (co-movement groups and risk share) and D-124 (scenarios and stress tests); 2026-12-21 by D-134 (XBRL tag-mapping proposals in the admin review queue)** · Related decisions: D-012, D-045, D-055, D-066, D-075 to D-083
 
 ## 1. Purpose
 C7 is the web app where each user **sees their data, works their review queue, and changes their settings**. Urgent alerts still go to the phone through C6; the dashboard is for looking deeper and adjusting.
@@ -30,7 +30,7 @@ Because the backend is API-first, the frontend can be replaced later without bac
 | **Home** | Alert feed (P1–P3 and acknowledgement status), portfolio value and today's change, biggest movers, budget used |
 | **Portfolio** | Holdings, weights, gains, tax lots (long-term or short-term), exposure against caps (single stock and themes with their current cap), glide-path progress |
 | **Alerts** | History, what the user did with each (done or skipped), and how recommendations turned out |
-| **Review queue** | Unconfirmed company matches, monthly CSV differences, classification corrections, missing buy reasons |
+| **Review queue** | Unconfirmed company matches, monthly CSV differences, classification corrections, missing buy reasons; for the admin also XBRL tag-mapping proposals (D-134) |
 | **Test portfolios** | Paper benchmark vs real $1,000 test vs QQQ and the S&P 500 (D-055) |
 | **Settings** | The user's settings (risk levels, caps, quiet time, muted tickers, watchlist, sharing), with a record of every change |
 | **System** (admin only) | Data-source health, "which source was first" statistics, spending per service and per user, users and households |

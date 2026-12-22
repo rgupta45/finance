@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Approved (2026-12-21) |
-| **Decisions** | D-129 to D-133 in [decisions.md](decisions.md) |
+| **Decisions** | D-129 to D-134 in [decisions.md](decisions.md) |
 | **Based on** | [hld.md](hld.md) §8 (rollout) and the component docs C0–C10 |
 
 This plan turns the approved design into an ordered set of milestones. Each milestone says what is built, what "done" means, and which outside accounts it needs. Where this plan and the HLD's draft rollout table disagree, this plan wins.
@@ -31,7 +31,7 @@ This plan turns the approved design into an ordered set of milestones. Each mile
 | Milestone | Scope | Done when | Accounts needed |
 |---|---|---|---|
 | **1a.1 Data in** | Company master (SEC tickers, OpenFIGI), Alpaca news + prices (30 streamed, the rest polled every minute), EDGAR via edgartools, halts, Finnhub news **and earnings calendar**, press feeds, dedupe, silent-source alarm | Adapter fixture tests pass, and a 7-day soak run leaves no silent source unflagged | Alpaca, Finnhub, OpenFIGI (all created) |
-| **1a.2 Signals** | Rule classifier, Haiku refinement with an Opus second look, price shock (robust baseline, abnormal return), **earnings signal (D-132)**, seed graph and propagation | Fixture tests pass, and classification and earnings extraction are checked on recorded samples | **Anthropic** ($15 cap) |
+| **1a.2 Signals** | Rule classifier, Haiku refinement with an Opus second look, price shock (robust baseline, abnormal return), **earnings signal (D-132)**, **XBRL tag mapper (D-134)**, seed graph and propagation | Fixture tests pass, and classification and earnings extraction are checked on recorded samples | **Anthropic** ($15 cap) |
 | **1a.3 Alerts** | ntfy, email, WhatsApp test number, P1–P3 routing, quiet time, cooldown, acknowledgement and escalation, morning digest | **End-to-end: severe news on a held stock reaches the phone in under 60 s** (LLD test 34) | WhatsApp Cloud API (test number), ntfy app |
 
 ### Phase 1b: Holdings and recommendations

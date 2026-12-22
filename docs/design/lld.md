@@ -53,7 +53,7 @@ finance/                         # repo root (existing python-starter layout)
 │   │   ├── watchlist.py         # auto watch list → price subscriptions
 │   │   └── adapters/            # alpaca_news.py, alpaca_bars.py, edgar_latest.py (edgartools, D-121), halts.py,
 │   │                            # press_rss.py, finnhub.py, x_curated.py, finnhub_earnings.py (D-133),
-│   │                            # bluesky.py, gdelt.py, fred.py, edgar_xbrl.py, openfigi.py, ...
+│   │                            # bluesky.py, gdelt.py, fred.py, edgar_xbrl.py, xbrl_mapper.py (D-134), openfigi.py, ...
 │   ├── quant/                   # shared maths, pure functions on arrays (D-116 to D-119)
 │   │   ├── volatility.py        # robust baseline (median/MAD), EWMA; GARCH(1,1) plug-in via `arch`
 │   │   ├── beta.py              # Kalman-filter beta, abnormal returns
@@ -217,6 +217,7 @@ async def get_setting(key: str, scope: UserScope | None = None,
 | `risk.max_gap_loss` / `gap_percentile` / `gap_lookback_years` | 0.03 / 0.99 / 3 | D-116 |
 | `earnings.p1_eps_miss_pct` / `earnings.p1_requires_guidance_cut` | -10 / true (starting values) | D-132 |
 | `earnings.consensus_disagreement_pct` | 5 (flag when Finnhub and headline estimates differ by more) | D-132 |
+| `xbrl.revenue_check_tolerance_pct` | 1 (mapped revenue vs 10-K total) | D-134 |
 | `risk.review_drawdown_longterm` | 0.25 | D-047 |
 | `risk.dip_stages` | [-0.10, -0.20, -0.30] | D-050 |
 | `risk.early_ideas_cap` / `per_position` | 0.10 / 0.03 | D-094 |
@@ -363,6 +364,19 @@ CREATE TABLE ref.alias (
   confidence NUMERIC(3,2) NOT NULL
 );
 CREATE INDEX ix_alias_trgm ON ref.alias USING gin (text_norm gin_trgm_ops);  -- pg_trgm
+
+-- XBRL tag -> core concept mappings (D-134). Shared reference data; admin approves AI proposals.
+CREATE TABLE ref.xbrl_concept_map (
+  map_id       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id   UUID REFERENCES ref.company,               -- NULL = applies to all companies (built-in alias)
+  concept      TEXT NOT NULL,                             -- revenue | eps_diluted | operating_income | ...
+  xbrl_tag     TEXT NOT NULL,                             -- e.g. us-gaap:Revenues, nvda:...
+  origin       TEXT NOT NULL,                             -- builtin | ai_proposal | admin
+  status       TEXT NOT NULL,                             -- proposed | approved | rejected
+  evidence     JSONB NOT NULL,                            -- tag label/definition text, check results
+  decided_by   UUID, decided_at TIMESTAMPTZ,
+  UNIQUE (company_id, concept, xbrl_tag)
+);
 ```
 
 ### 4.2 Market data (`market`, shared)
@@ -498,6 +512,7 @@ CREATE TABLE signals.earnings_event (
   eps_consensus     NUMERIC(18,6), revenue_consensus NUMERIC(24,2),  -- as known before release
   eps_surprise_pct  NUMERIC(9,4), revenue_surprise_pct NUMERIC(9,4),
   guidance_change   TEXT,                                   -- raised | maintained | lowered | initiated | none
+  guidance_basis    TEXT,                                   -- numeric | text (Haiku label, D-132)
   quotes            JSONB NOT NULL,                         -- field -> exact source quote
   xbrl_confirmed    BOOLEAN NOT NULL DEFAULT false, mismatch JSONB,
   UNIQUE (company_id, fiscal_year, fiscal_quarter)
@@ -1171,6 +1186,13 @@ Every outcome is kept for the "how recommendations turned out" view and for C4's
 48. `test_earnings_compares_adjusted_with_adjusted`
 49. `test_earnings_large_miss_and_guidance_cut_is_p1_for_holders`
 50. `test_earnings_xbrl_mismatch_is_flagged`
+51. `test_text_only_guidance_is_labelled_text_based`
+
+**XBRL tag mapper (D-134):**
+
+52. `test_unmapped_concept_is_missing_not_guessed`
+53. `test_mapping_proposal_fails_when_revenue_does_not_match_10k`
+54. `test_approved_mapping_applies_without_llm_call`
 
 ---
 

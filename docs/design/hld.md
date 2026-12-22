@@ -6,7 +6,7 @@
 | **Status** | Approved (design closed 2026-12-20, D-107) |
 | **Last updated** | 2026-12-20 |
 | **Reviewers** | Project owner |
-| **Detailed design** | Component docs [C0](C0-platform.md) to [C10](C10-relationship-graph.md), [decisions.md](decisions.md) (D-001 to D-133), [build-plan.md](build-plan.md), [lld.md](lld.md) |
+| **Detailed design** | Component docs [C0](C0-platform.md) to [C10](C10-relationship-graph.md), [decisions.md](decisions.md) (D-001 to D-134), [build-plan.md](build-plan.md), [lld.md](lld.md) |
 
 > This document summarizes the approved component designs into one architecture view. Where they disagree, the component docs and decision log win. Decision IDs (D-xxx) point into [decisions.md](decisions.md).
 
@@ -61,7 +61,7 @@ A self-hosted, multi-user personal-finance platform with two products on one sha
 ### 2.1 Functional requirements
 | ID | Requirement | Component |
 |---|---|---|
-| FR-1 | Ingest news, filings, trading halts, 1-minute and daily prices, fundamentals, social posts, macro and reference data into one normalized event model, removing duplicates without hiding genuinely new stories. | C1 |
+| FR-1 | Ingest news, filings, trading halts, 1-minute and daily prices, fundamentals (XBRL numbers read by code; unmapped tags get an AI proposal that the admin approves, D-134), social posts, macro and reference data into one normalized event model, removing duplicates without hiding genuinely new stories. | C1 |
 | FR-2 | Classify news (category, severity 1–5, direction) in two stages: instant rules, then a language-model refinement. The fast path never waits for the model. | C3 |
 | FR-3 | Produce signals through plug-ins. Price shocks are measured against a robust "normal" volatility and against the market, using a time-varying beta (D-117, D-118). Signals are spread through the relationship graph (at most 2 links), and keep per-company `p_buy`/`p_hold`/`p_sell` scores with explanations. | C3 |
 | FR-4 | Build each user's holdings from an add-only trade ledger. The ledger is seeded by CSV, updated by chat and buttons, and reconciled against monthly broker CSVs. | C2, C5, C6 |
@@ -350,6 +350,7 @@ The full endpoint contracts are in [lld.md §8](lld.md).
 | Backtesting | Own engine on DuckDB | vectorbt, backtesting.py, backtrader | vectorbt carries the Commons Clause (excluded); backtesting.py is single-asset (AGPL); backtrader is GPL and inactive; our rules are custom (D-086, D-120) |
 | Performance metrics and reports | empyrical-reloaded + quantstats (Apache-2.0) | Our own code | Standard, well-tested metrics; less code to maintain (D-120) |
 | SEC filings client | edgartools (MIT) behind our adapter | Our own EDGAR parser | Already parses 8-K, Form 4, 13D/G, Exhibit 21 and XBRL; replaceable (D-121) |
+| Mapping XBRL tags to concepts | Built-in aliases; AI proposals only for unmapped tags, approved by the admin, then applied by code (D-134) | AI reading every filing's numbers | Code is exact and free per filing; AI is used only where labels need interpreting, and each mapping becomes a tested rule |
 | Quant methods | Our own code for robust volatility, Kalman beta and gap sizing, based on published methods | Copying notebook code from Financial-Models-Numerical-Methods | That repo is AGPL-3.0; copying would put the app under AGPL while our licence is still open (D-122) |
 | Alerts by phone | Hosted voice API | WhatsApp calls | Business-initiated WhatsApp calls are reportedly blocked for US numbers (D-062) |
 | Domain | Free deSEC subdomain + Caddy | Route 53 now | $0 now, and an easy switch later (D-074) |

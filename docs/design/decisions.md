@@ -1156,7 +1156,11 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
     - Code reads standard headline patterns.
     - Haiku extracts adjusted and GAAP EPS, revenue and guidance from the press-release text. **Every number carries its exact quote**, and code checks that the quote and the number appear in the source. If a check fails, the field is left empty and never guessed.
     - Code computes the EPS and revenue surprise against the calendar consensus, comparing like with like (adjusted with adjusted). The Benzinga headline estimate is a cross-check, and a large disagreement is shown in the alert.
-    - Code classifies guidance as raised, maintained, lowered or initiated. It is compared with the next-quarter consensus when the calendar has it, otherwise with the company's previous guidance.
+    - **Guidance direction** (raised, maintained, lowered or initiated):
+      - When guidance **has numbers**, code compares the range midpoint with the next-quarter consensus if the calendar has it, otherwise with the company's previous guidance.
+      - When guidance is **text only** (e.g. "expects low-single-digit growth", "reaffirms outlook"), Haiku labels the direction with the exact quote, and the alert marks it "guidance (text-based)".
+    - Haiku also picks the press-release line that matches the consensus definition (usually non-GAAP diluted EPS), with its quote. Code cross-checks it against the Finnhub and headline estimates.
+    - One-off items that Haiku notes, such as a legal charge, are shown as context only and never change the computed surprise.
     - The after-hours price shock (D-117, D-118) shows whether the market agrees.
   - **Alerts:**
     - Held stocks get **P2**, and **P1** on a large miss plus a guidance cut, or on a P1 price shock.
@@ -1185,3 +1189,16 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **Still to check before building the adapter:**
     - Finnhub's terms for personal use of the free plan;
     - whether its EPS estimates are adjusted or GAAP. The Benzinga cross-check covers this.
+
+### D-134: XBRL tag mapper: AI proposes, the admin approves, code applies (refines D-121)
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C1, C2, C7
+- **Problem:**
+  - Companies file the same concept under different XBRL tags, e.g. revenue as `Revenues`, `RevenueFromContractWithCustomerExcludingAssessedTax` or `SalesRevenueNet`.
+  - Companies also use their own custom tags, especially for segments.
+- **Decision:**
+  - **Code first:** a built-in alias list maps standard tags to our core concepts (revenue, EPS basic and diluted, operating income, net income, cash from operations, shares outstanding).
+  - **AI only when code fails:** if a core concept can't be found for a company, or a company starts using new tags, Haiku receives that company's tag list with the **labels and definitions** that every XBRL filing carries. It proposes a mapping, with the label text as evidence. It runs through the Message Batches API, so it costs pennies.
+  - **Checks before approval:** code tests the proposal against the filings. For example, mapped total revenue must match the 10-K total within tolerance, and segments must sum to the total. Failed checks are shown with the proposal.
+  - **Approval:** the proposal goes to the **admin's review queue**. This is shared reference data, not one user's private data. Once approved, the mapping is stored and **code applies it to every later filing without AI**. Rejected proposals are kept so they aren't proposed again.
+  - **Until a mapping is approved,** that metric is marked **missing** for the company. It is never guessed.
+- **Reason:** AI is good at reading tag labels and definitions, and code is exact with numbers. Approval turns each AI suggestion into a permanent, testable rule.

@@ -1,6 +1,6 @@
 # Finance Platform: Design Overview
 
-Status: **Design complete** (closed 2026-12-20, D-107). All components C0–C10 are approved. Amended 2026-12-20 by D-116 to D-125 (quant methods review, see [reuse-review.md](reuse-review.md)) and 2026-12-21 by D-126 to D-128 (AWS account findings, Reddit dropped) and D-129 to D-133 (build plan, CloudFormation, paper period, earnings signal). Open questions in section 6 must be answered before or during the build.
+Status: **Design complete** (closed 2026-12-20, D-107). All components C0–C10 are approved. Amended 2026-12-20 by D-116 to D-125 (quant methods review, see [reuse-review.md](reuse-review.md)) and 2026-12-21 by D-126 to D-128 (AWS account findings, Reddit dropped) and D-129 to D-134 (build plan, CloudFormation, paper period, earnings signal, XBRL tag mapper). Open questions in section 6 must be answered before or during the build.
 Owner: project owner. Last updated: 2026-12-20.
 Decisions are recorded in [decisions.md](decisions.md).
 
