@@ -42,7 +42,9 @@ services:
     # the internal Docker network. If the api is ever published, restrict this to Caddy.
     command: ["uvicorn", "finance.api.app:create_app", "--factory", "--host", "0.0.0.0",
               "--port", "8000", "--workers", "2", "--proxy-headers",
-              "--forwarded-allow-ips", "*"]
+              "--forwarded-allow-ips", "*", "--no-access-log"]
+    # --no-access-log: uvicorn would log real client IPs and full query strings (webhook
+    # tokens). Caddy writes the access log instead, with queries removed and IPs masked.
     ports: !reset []
     environment:
       APP_ENV: prod

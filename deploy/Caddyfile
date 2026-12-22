@@ -5,6 +5,21 @@
 {
 	admin off
 	# No email: Let's Encrypt doesn't require one, and we don't publish a personal address.
+
+	# Error entries (e.g. a 502 while the api restarts) go to the default logger, not the
+	# site's access log, so they need the same filters: no query strings, masked IPs.
+	log default {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp \?.* ?[redacted]
+				request>headers delete
+				request>remote_ip ip_mask 16 32
+				request>client_ip ip_mask 16 32
+			}
+		}
+	}
 }
 
 {$DOMAIN} {

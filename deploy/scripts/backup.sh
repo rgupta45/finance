@@ -39,6 +39,12 @@ work=$(mktemp -d "$FINANCE_STATE_DIR/backup.XXXXXX")
 # flag a mismatch whenever a job wrote in between. So one psql session opens a REPEATABLE
 # READ transaction and exports its snapshot; pg_dump uses that snapshot, and the counts run
 # in the same transaction. Plain FIFOs keep it portable (no coproc).
+# Hold the deploy lock for the whole backup: a migration that creates a table during the
+# snapshot would put that table in the row-count manifest (pg_class isn't read through the
+# exported snapshot) but not in the dump, and the next restore test would fail.
+mkdir -p "$FINANCE_STATE_DIR"
+exec 7>"$FINANCE_STATE_DIR/deploy.lock"
+flock -w 900 7 || die "a deploy has held the lock for 15 minutes; backup skipped"
 step=snapshot
 mkfifo "$work/to_psql" "$work/from_psql"
 dc exec -T postgres psql -X -q -At -v ON_ERROR_STOP=1 -U finance -d finance \

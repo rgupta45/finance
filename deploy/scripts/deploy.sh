@@ -21,7 +21,8 @@ deployed_file=$FINANCE_STATE_DIR/deployed_sha
 mkdir -p "$FINANCE_STATE_DIR"
 chmod 700 "$FINANCE_STATE_DIR"
 exec 9>"$FINANCE_STATE_DIR/deploy.lock"
-flock -n 9 || die "another deploy is running"
+# Wait a little: the nightly backup holds this lock so no migration overlaps its snapshot.
+flock -w 300 9 || die "another deploy or the backup is running"
 
 git_() { git -c safe.directory="$FINANCE_ROOT" -C "$FINANCE_ROOT" "$@"; }
 
@@ -42,7 +43,10 @@ health_ok() {
 
 up_commit() {
 	# Called from `if`, where `set -e` is off: every step must fail explicitly.
-	local sha=$1 reg
+	# mode "rollback" skips the migrate service: the older image doesn't know the newer
+	# migration revision, so `alembic upgrade head` would fail and keep the app down.
+	# Expand/contract migrations (LLD 1) mean the older code runs on the newer schema.
+	local sha=$1 mode=${2:-deploy} reg
 	git_ fetch --quiet origin || return 1
 	git_ checkout --quiet --detach "$sha" || return 1
 	"$FINANCE_ROOT/deploy/scripts/fetch-secrets.sh" || return 1
@@ -52,8 +56,23 @@ up_commit() {
 	export FINANCE_IMAGE="$reg/finance-api:${IMAGE_TAG:-$sha}"
 	log "deploying $sha ($FINANCE_IMAGE)"
 	docker pull --quiet "$FINANCE_IMAGE" >/dev/null || return 1
-	dc up -d --wait --remove-orphans || return 1
+	if [[ "$mode" == rollback ]]; then
+		dc up -d --wait --no-deps postgres api worker caddy || return 1
+	else
+		dc up -d --wait --remove-orphans || return 1
+	fi
 	health_ok
+}
+
+prune_images() {
+	# Keep the live image and the previous one (rollback needs it); remove older ones so
+	# deploys don't slowly fill the disk.
+	local live=$1 keep=$2 repo img
+	repo=${live%:*}
+	docker image ls --format '{{.Repository}}:{{.Tag}}' "$repo" | while read -r img; do
+		[[ "$img" == "$live" || "$img" == "$repo:$keep" ]] && continue
+		docker image rm "$img" >/dev/null 2>&1 || log "could not remove $img (in use?)"
+	done
 }
 
 git_ fetch --quiet origin
@@ -67,6 +86,7 @@ if up_commit "$full"; then
 	echo "$full" >"$deployed_file"
 	echo "$FINANCE_IMAGE" >"$FINANCE_STATE_DIR/deployed_image"
 	log "deployed $full"
+	prune_images "$FINANCE_IMAGE" "${previous:-none}"
 	tls_ok || log "WARNING: https://$DOMAIN/health has no valid certificate yet (DNS or Let's Encrypt pending?)"
 	exit 0
 fi
@@ -75,7 +95,7 @@ log "deploy of $full failed"
 dc ps || true
 if [[ -n "$previous" && "$previous" != "$full" ]]; then
 	log "rolling back to $previous"
-	IMAGE_TAG='' up_commit "$previous" || die "rollback to $previous ALSO failed; investigate now (runbook: server-ops.md)"
+	IMAGE_TAG='' up_commit "$previous" rollback || die "rollback to $previous ALSO failed; investigate now (runbook: server-ops.md)"
 	log "rolled back to $previous"
 fi
 exit 1

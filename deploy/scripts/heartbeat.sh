@@ -5,6 +5,10 @@
 set -euo pipefail
 # shellcheck source=deploy/scripts/lib.sh
 . "$(dirname "$0")/lib.sh"
+# A deploy recreates containers; checking mid-deploy would page for a healthy deploy.
+# Take the lock only for an instant so a deploy is never blocked by the heartbeat.
+mkdir -p "$FINANCE_STATE_DIR"
+flock -n "$FINANCE_STATE_DIR/deploy.lock" true || { log "heartbeat: deploy or backup running; skipped"; exit 0; }
 "$(dirname "$0")/fetch-secrets.sh" --if-missing
 load_env
 HC=${HEALTHCHECKS_HEARTBEAT_URL:-}

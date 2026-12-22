@@ -11,6 +11,7 @@ Design docs are in [`docs/design/`](docs/design/). Start with the
 
 Needs [uv](https://docs.astral.sh/uv/) and a Docker engine
 ([Colima](https://github.com/abiosoft/colima) works: `colima start --cpu 4 --memory 6`).
+The backup/restore tests also need `flock` (Linux has it; on macOS: `brew install flock`).
 
     make setup                 # Python 3.13 deps + git hooks
     cp .env.example .env       # then fill in the three *_PASSWORD values

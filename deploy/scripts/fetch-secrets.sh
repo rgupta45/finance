@@ -34,10 +34,13 @@ seen=" "
 count=0
 while IFS= read -r line || [[ -n "$line" ]]; do
 	[[ -z "$line" ]] && continue
+	# A line without a tab means a value spanned lines. Never print it: it is secret text.
+	[[ "$line" == *$'\t'* ]] || die "a parameter under $PREFIX has a multi-line value; store it on one line"
 	name=${line%%$'\t'*}
 	value=${line#*$'\t'}
 	key=${name#"$PREFIX"}
-	[[ "$key" =~ ^[a-z0-9_]+$ ]] || die "unexpected parameter name under $PREFIX: $(printf %q "$key")"
+	# Don't print the name either: with a multi-line value it could be part of a secret.
+	[[ "$key" =~ ^[a-z0-9_]+$ ]] || die "unexpected parameter name under $PREFIX (not shown)"
 	# Values go inside single quotes, which compose and bash both read literally.
 	[[ "$value" != *"'"* ]] || die "parameter $key contains a single quote; regenerate it"
 	printf "%s='%s'\n" "$(tr '[:lower:]' '[:upper:]' <<<"$key")" "$value" >>"$out"
