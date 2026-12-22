@@ -48,6 +48,9 @@ def private_table_sql(
     - shared_read (if share_scope is set): SELECT only, in shared_view mode, and only while
       the owner has an unrevoked grant of that scope to the viewer (D-080). Admins get no
       extra access: the database never looks at a user's role.
+      Every private *data* table must go through this function: a viewer with any grant
+      can load the owner's data key (crypto.user_key), so these per-table scope checks
+      are what keep an `alerts_read` viewer out of ledger or spend rows.
     - add_only: app_rw may insert and read but never update or delete.
     """
     t = _check_table(table)

@@ -226,3 +226,18 @@ def test_app_refuses_to_start_with_bad_or_missing_keys(monkeypatch: pytest.Monke
             app_module.create_app()
     finally:
         get_config.cache_clear()
+
+
+def test_dev_app_starts_when_keys_are_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Compose passes blank keys in dev; only prod requires them (malformed ones always fail)."""
+    from finance.api import app as app_module
+    from finance.core.config import get_config
+
+    monkeypatch.setenv("APP_ENV", "dev")
+    monkeypatch.setenv("MASTER_KEK", "")
+    monkeypatch.setenv("BLIND_INDEX_KEY", "")
+    get_config.cache_clear()
+    try:
+        app_module.create_app()
+    finally:
+        get_config.cache_clear()
