@@ -101,7 +101,7 @@ There is one **adapter per source**, and every adapter follows the same interfac
 ## 9. Technology choices
 | Need | Choice | License | Why |
 |---|---|---|---|
-| Adapter runtime | Python 3.11+ with asyncio | PSF | Matches the repo, and handles many concurrent connections |
+| Adapter runtime | Python 3.13 with asyncio (D-135) | PSF | Matches the repo, and handles many concurrent connections |
 | HTTP and WebSocket clients | httpx, websockets | BSD | Async, widely used |
 | Feed parsing | feedparser | BSD-2 | RSS and Atom |
 | Near-duplicate detection | datasketch (MinHash) | MIT | Proven library |

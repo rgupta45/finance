@@ -1,0 +1,52 @@
+# Local dev stack and, later, the base for the EC2 stack (milestone 0.3).
+# Secrets come from ../.env (git-ignored); see .env.example for the names.
+name: finance
+
+services:
+  postgres:
+    # PostgreSQL 18 + Apache AGE 1.8.0, pinned by multi-arch digest.
+    image: apache/age:release_PG18_1.8.0@sha256:47a0b054c3663a3e64a25fc0c5a982f1b58348019274b326a691cdf77f78eb58
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: finance
+      POSTGRES_DB: finance
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"   # localhost only, for tests and psql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finance -d finance"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 1200m
+    networks: [internal]
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: finance-api:dev
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      DATABASE_URL: postgresql://finance:${POSTGRES_PASSWORD}@postgres:5432/finance
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    mem_limit: 300m
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [internal]
+
+volumes:
+  pgdata:
+
+networks:
+  internal:

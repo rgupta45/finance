@@ -1202,3 +1202,12 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **Approval:** the proposal goes to the **admin's review queue**. This is shared reference data, not one user's private data. Once approved, the mapping is stored and **code applies it to every later filing without AI**. Rejected proposals are kept so they aren't proposed again.
   - **Until a mapping is approved,** that metric is marked **missing** for the company. It is never guessed.
 - **Reason:** AI is good at reading tag labels and definitions, and code is exact with numbers. Approval turns each AI suggestion into a permanent, testable rule.
+
+### D-135: PostgreSQL 18 + Apache AGE 1.8.0, and Python 3.13 (amends D-018, D-020)
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C2, all
+- **Decision:**
+  - **Database:** the official `apache/age:release_PG18_1.8.0` image (PostgreSQL 18.6 + AGE 1.8.0), pinned by its multi-arch digest in `deploy/compose.yml` and CI. It runs on the Mac and the `t4g` server (arm64) and in CI (amd64).
+  - **Python:** 3.13, pinned in `.python-version` and `requires-python = ">=3.13,<3.14"`.
+- **Reason:** PostgreSQL 18 and AGE 1.8.0 were the newest stable releases when the build started. Starting on them avoids a major upgrade in the first year. AGE publishes an image built for this exact pair, so the two versions stay pinned together, as C2 risk R1 requires. Python 3.13 is the newest version all our libraries support.
+- **Checked:** the image ran a Cypher create-and-return query; `/health` reports both versions; the integration test asserts them.
+- **Upgrades:** pinned versions change only through a PR that passes the integration tests.
