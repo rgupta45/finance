@@ -23,7 +23,7 @@ FAKE_ENV = {
     "APP_RW_PASSWORD": "fake",
     "MASTER_KEK": base64.b64encode(b"k" * 32).decode(),
     "BLIND_INDEX_KEY": base64.b64encode(b"b" * 32).decode(),
-    "DOMAIN": "example.dedyn.io",
+    "DOMAIN": "example.duckdns.org",
 }
 needs_docker = pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
 
@@ -98,7 +98,7 @@ def test_caddyfile_is_valid() -> None:
             "run",
             "--rm",
             "-e",
-            "DOMAIN=example.dedyn.io",
+            "DOMAIN=example.duckdns.org",
             "-i",
             image,
             "caddy",
@@ -180,3 +180,55 @@ def test_fetch_secrets_if_missing_keeps_an_existing_file(tmp_path: Path) -> None
     )
     assert result.returncode == 0, result.stderr  # no aws on PATH: it didn't call it
     assert env_file.read_text() == before
+
+
+# ---- duckdns-update.sh, with a fake curl ---------------------------------------------------
+
+FAKE_TOKEN = "-".join(["aaaaaaaa", "1111", "2222", "3333", "bbbbbbbbbbbb"])  # fake, test-only
+FAKE_CURL = r"""#!/usr/bin/env bash
+# Records its arguments and stdin; answers like IMDS and DuckDNS.
+log="$FAKE_LOG"
+printf 'ARGS %s\n' "$*" >>"$log"
+case "$*" in
+  *api/token*) echo imds-token ;;
+  *public-ipv4*) echo 203.0.113.7 ;;
+  *) printf 'STDIN %s\n' "$(cat)" >>"$log"; printf '%s' "${FAKE_DUCKDNS_REPLY:-OK}" ;;
+esac
+"""
+
+
+def _run_duckdns(tmp_path: Path, reply: str = "OK") -> tuple[subprocess.CompletedProcess[str], str]:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "curl").write_text(FAKE_CURL)
+    (bindir / "curl").chmod(0o755)
+    env_file = tmp_path / "app.env"
+    env_file.write_text(f"DOMAIN='myfin.duckdns.org'\nDUCKDNS_TOKEN='{FAKE_TOKEN}'\n")
+    log = tmp_path / "curl.log"
+    result = subprocess.run(
+        ["bash", str(DEPLOY / "scripts" / "duckdns-update.sh")],
+        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+             "FINANCE_ENV_FILE": str(env_file), "FAKE_LOG": str(log),
+             "FAKE_DUCKDNS_REPLY": reply},
+        capture_output=True, text=True,
+    )  # fmt: skip
+    return result, log.read_text() if log.exists() else ""
+
+
+def test_duckdns_token_never_on_the_command_line_or_in_output(tmp_path: Path) -> None:
+    result, log = _run_duckdns(tmp_path)
+    assert result.returncode == 0, result.stderr
+    token = FAKE_TOKEN
+    args_lines = [line for line in log.splitlines() if line.startswith("ARGS")]
+    assert all(token not in line for line in args_lines)  # not in the process list
+    assert any("--proto =https" in line for line in args_lines)
+    stdin_line = next(line for line in log.splitlines() if line.startswith("STDIN"))
+    assert "https://www.duckdns.org/update?domains=myfin&token=" in stdin_line
+    assert "&ip=203.0.113.7" in stdin_line
+    assert token not in result.stdout + result.stderr
+
+
+def test_duckdns_rejected_update_fails(tmp_path: Path) -> None:
+    result, _ = _run_duckdns(tmp_path, reply="KO")
+    assert result.returncode != 0
+    assert "rejected" in result.stderr

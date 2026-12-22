@@ -6,6 +6,7 @@ SELECT format('SELECT %L || E''\t'' || count(*) FROM %I.%I;',
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p')
+  AND c.relpersistence <> 't'  -- other sessions' temp tables can't be read
   AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
 ORDER BY n.nspname, c.relname
 \gexec

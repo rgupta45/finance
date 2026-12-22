@@ -35,11 +35,36 @@ hc_ping "$HC" start
 chmod 700 "$FINANCE_STATE_DIR"
 work=$(mktemp -d "$FINANCE_STATE_DIR/backup.XXXXXX")
 
+# The dump and the row-count manifest must see the same data, or the restore test would
+# flag a mismatch whenever a job wrote in between. So one psql session opens a REPEATABLE
+# READ transaction and exports its snapshot; pg_dump uses that snapshot, and the counts run
+# in the same transaction. Plain FIFOs keep it portable (no coproc).
+step=snapshot
+mkfifo "$work/to_psql" "$work/from_psql"
+dc exec -T postgres psql -X -q -At -v ON_ERROR_STOP=1 -U finance -d finance \
+	<"$work/to_psql" >"$work/from_psql" &
+psql_pid=$!
+exec 3>"$work/to_psql" 4<"$work/from_psql"
+echo "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT pg_export_snapshot();" >&3
+read -r snapshot <&4 || die "could not export a snapshot"
+[[ "$snapshot" =~ ^[0-9A-F-]+$ ]] || die "unexpected snapshot id"
+
 step=dump
-dc exec -T postgres pg_dump -U finance -d finance -Fc >"$work/finance.dump"
+dc exec -T postgres pg_dump -U finance -d finance -Fc --snapshot="$snapshot" >"$work/finance.dump"
+
 step=manifest
-dc exec -T postgres psql -X -At -v ON_ERROR_STOP=1 -U finance -d finance -f - \
-	<"$(dirname "$0")/row_counts.sql" >"$work/row_counts.tsv"
+cat "$(dirname "$0")/row_counts.sql" >&3
+echo "SELECT '__end__';" >&3
+: >"$work/row_counts.tsv"
+while IFS= read -r line <&4; do
+	[[ "$line" == "__end__" ]] && break
+	printf '%s\n' "$line" >>"$work/row_counts.tsv"
+done
+[[ "${line:-}" == "__end__" ]] || die "row counts incomplete"
+echo "COMMIT;" >&3
+exec 3>&- 4<&-
+wait "$psql_pid" || die "psql session for the snapshot failed"
+rm -f "$work/to_psql" "$work/from_psql"
 if [[ -d "$FINANCE_STATE_DIR/snapshots" ]]; then  # Parquet snapshots, once they exist
 	cp -a "$FINANCE_STATE_DIR/snapshots" "$work/snapshots"
 fi

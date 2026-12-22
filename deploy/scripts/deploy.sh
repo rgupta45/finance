@@ -6,8 +6,9 @@
 # 1. Check out that commit in /opt/finance (compose files and scripts come from it).
 # 2. Refresh secrets, log in to ECR, pull finance-api:<full sha>.
 # 3. `compose up --wait` (migrate runs first, then api/worker, then caddy).
-# 4. Check /health through Caddy on this machine. On failure, roll back to the last
-#    good commit. Migrations are expand/contract (LLD 1), so the previous image still
+# 4. Check /health from the Caddy container to the api (plain HTTP on the internal
+#    network, so it works before a certificate exists). On failure, roll back to the last
+#    good commit. The public HTTPS check is reported but never causes a rollback. Migrations are expand/contract (LLD 1), so the previous image still
 #    works against the newer schema.
 # The image tag is the full 40-character commit sha (IMAGE_TAG overrides it).
 set -euo pipefail
@@ -31,13 +32,9 @@ registry() {
 }
 
 health_ok() {
-	# Through Caddy and TLS on this machine, independent of DNS. -k because the
-	# certificate may still be pending on a first deploy; validity is checked separately.
-	local i
-	for i in $(seq 1 30); do
-		if curl -fsSk -m 5 -o /dev/null --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/health"; then
-			return 0
-		fi
+	local _
+	for _ in $(seq 1 30); do
+		app_ok && return 0
 		sleep 2
 	done
 	return 1
@@ -63,12 +60,14 @@ git_ fetch --quiet origin
 full=$(git_ rev-parse --verify --quiet "$requested^{commit}") || die "unknown commit $requested"
 previous=$(cat "$deployed_file" 2>/dev/null || true)
 
+# Keep DNS right before deploying (the Elastic IP is stable; this is a safety net).
+"$FINANCE_ROOT/deploy/scripts/duckdns-update.sh" || log "WARNING: DuckDNS update failed; continuing"
+
 if up_commit "$full"; then
 	echo "$full" >"$deployed_file"
+	echo "$FINANCE_IMAGE" >"$FINANCE_STATE_DIR/deployed_image"
 	log "deployed $full"
-	# A valid certificate needs DNS pointing here; report it, but it's not a reason to roll back.
-	curl -fsS -m 10 -o /dev/null "https://$DOMAIN/health" ||
-		log "WARNING: https://$DOMAIN/health not reachable with a valid certificate yet (DNS or certificate pending?)"
+	tls_ok || log "WARNING: https://$DOMAIN/health has no valid certificate yet (DNS or Let's Encrypt pending?)"
 	exit 0
 fi
 

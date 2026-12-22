@@ -19,7 +19,10 @@ x-logging: &logging
 services:
   postgres:
     ports: !reset []
-    command: ["postgres", "-c", "shared_buffers=384MB", "-c", "max_connections=60"]
+    # Keep the image's own AGE preload (its CMD) when adding tuning flags: without it,
+    # app_rw (not a superuser) can't load AGE and graph queries fail.
+    command: ["postgres", "-c", "shared_preload_libraries=age",
+              "-c", "shared_buffers=384MB", "-c", "max_connections=60"]
     logging: *logging
 
   migrate:
@@ -57,8 +60,9 @@ services:
       BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?missing in /run/finance/app.env}
     logging: *logging
 
-  # HTTPS for the deSEC subdomain (D-074). Certificates come from Let's Encrypt via the
-  # HTTP-01 / TLS-ALPN challenges on ports 80/443, so no DNS token is needed here.
+  # HTTPS for the DuckDNS subdomain. Certificates come from Let's Encrypt via the HTTP-01 /
+  # TLS-ALPN challenges on ports 80/443, so no DNS token is needed here. Port 80 only
+  # answers those challenges and redirects everything else to HTTPS.
   caddy:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped

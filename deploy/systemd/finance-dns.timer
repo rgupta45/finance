@@ -1,0 +1,11 @@
+[Unit]
+Description=Finance: DuckDNS update at boot and daily (safety net; the Elastic IP is stable)
+
+[Timer]
+OnBootSec=1min
+OnCalendar=daily
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

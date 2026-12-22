@@ -18,7 +18,14 @@ log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
 # docker compose for this project with the production files and secrets.
+# compose.prod.yml requires FINANCE_IMAGE for every command (even exec/ps), so outside
+# deploy.sh it comes from the last deploy; before any deploy a placeholder lets
+# postgres-only commands (backup, psql) work. Only deploy.sh ever runs `up` with it.
 dc() {
+	if [[ -z "${FINANCE_IMAGE:-}" ]]; then
+		FINANCE_IMAGE=$(cat "$FINANCE_STATE_DIR/deployed_image" 2>/dev/null || echo "not-deployed/finance-api:none")
+		export FINANCE_IMAGE
+	fi
 	local args=(-p "$FINANCE_PROJECT" --env-file "$FINANCE_ENV_FILE") f
 	local IFS=:
 	for f in $FINANCE_COMPOSE_FILES; do args+=(-f "$FINANCE_ROOT/$f"); done
@@ -42,4 +49,16 @@ hc_ping() {
 	[[ -n "$url" ]] || { log "healthchecks URL not set; skipping ping ${suffix:-success}"; return 0; }
 	curl -fsS -m 10 --retry 3 -o /dev/null --data-raw "$body" "$url${suffix:+/$suffix}" ||
 		log "healthchecks ping ${suffix:-success} failed (continuing)"
+}
+
+# App health through Caddy's container to the api on the internal network: plain HTTP, so
+# it works before a TLS certificate exists (first deploy, new IP). Proves both containers
+# are up and talking. TLS is checked separately with tls_ok.
+app_ok() {
+	dc exec -T caddy wget -q -T 5 -O /dev/null http://api:8000/health >/dev/null 2>&1
+}
+
+# The public HTTPS endpoint with a valid certificate, resolved to this machine.
+tls_ok() {
+	curl -fsS -m 10 -o /dev/null --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/health" 2>/dev/null
 }

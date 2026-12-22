@@ -1,4 +1,7 @@
-# Caddy for the production server (D-074). DOMAIN is the deSEC subdomain, e.g. x.dedyn.io.
+# Caddy for the production server. DOMAIN is the DuckDNS subdomain (x.duckdns.org).
+# Because the site address is a hostname, Caddy gets a Let's Encrypt certificate itself
+# and permanently redirects every http:// request to https://; HSTS below then tells
+# browsers never to try plain HTTP again.
 {
 	admin off
 	# No email: Let's Encrypt doesn't require one, and we don't publish a personal address.

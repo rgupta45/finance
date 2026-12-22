@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every minute (D-073): check the app end to end through Caddy, plus disk and memory, then
+# Every minute (D-073): check the app, its HTTPS endpoint, disk and memory, then
 # ping healthchecks.io. A missed ping (server down) or a /fail ping raises the watchdog
 # alert (LLD 10.4: heartbeat, memory above 85%, disk above 80%).
 set -euo pipefail
@@ -10,8 +10,15 @@ load_env
 HC=${HEALTHCHECKS_HEARTBEAT_URL:-}
 
 problems=()
-curl -fsSk -m 5 -o /dev/null --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/health" ||
-	problems+=("health check failed")
+app_ok || problems+=("app health check failed")
+# HTTPS counts only once a certificate has worked here, so a first start or a pending
+# certificate doesn't page; after that an expired or broken certificate does.
+tls_marker=$FINANCE_STATE_DIR/tls_ok
+if tls_ok; then
+	touch "$tls_marker"
+elif [[ -e "$tls_marker" ]]; then
+	problems+=("https://$DOMAIN/health failed (certificate or DNS)")
+fi
 disk=$(df --output=pcent / | tail -1 | tr -dc '0-9')
 ((disk <= ${DISK_MAX_PCT:-80})) || problems+=("disk ${disk}% used")
 mem_total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)

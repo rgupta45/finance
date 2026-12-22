@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Monthly restore test (LLD 10.5): restore the latest backup into a throwaway Postgres
 # container with no network, and check that the schema version exists and every table's
-# row count matches the manifest taken at backup time. Failures ping the backup check's
-# /fail on healthchecks.io (or HEALTHCHECKS_RESTORE_URL if set), so they raise an alert.
+# row count matches the manifest taken at backup time. Reports to healthchecks.io (see HC
+# below).
 set -euo pipefail
 here=$(dirname "$0")
 # shellcheck source=deploy/scripts/lib.sh
@@ -18,7 +18,15 @@ export RESTIC_PASSWORD RESTIC_REPOSITORY
 # shellcheck source=deploy/scripts/restic.sh
 . "$here/restic.sh"
 
-HC=${HEALTHCHECKS_RESTORE_URL:-${HEALTHCHECKS_BACKUP_URL:-}}
+# A dedicated check (optional secret healthchecks_restore_url) gets start/success/fail.
+# Without one, only a failure is reported, on the backup check, so it still alerts.
+if [[ -n "${HEALTHCHECKS_RESTORE_URL:-}" ]]; then
+	HC=$HEALTHCHECKS_RESTORE_URL
+	HC_SUCCESS=$HC
+else
+	HC=${HEALTHCHECKS_BACKUP_URL:-}
+	HC_SUCCESS=
+fi
 name=finance-restore-test-$$
 work=$(mktemp -d "${TMPDIR:-/tmp}/restore.XXXXXX")
 step=start
@@ -32,6 +40,8 @@ on_exit() {
 	fi
 }
 trap on_exit EXIT
+
+hc_ping "$HC_SUCCESS" start
 
 step=image
 pg_image=${FINANCE_PG_IMAGE:-$(docker inspect --format '{{.Config.Image}}' "$(dc ps -q postgres)")}
@@ -51,6 +61,10 @@ step=restore
 # have created extensions (AGE) in the default database, which would clash with the dump.
 docker exec "$name" dropdb -U postgres finance
 docker exec "$name" createdb -U postgres -T template0 finance
+# Policies and grants name the app roles (e.g. "... TO app_rw"), and --no-acl doesn't
+# skip policies, so the roles must exist. NOLOGIN: nobody can connect as them here.
+docker exec "$name" psql -X -q -U postgres -d finance -v ON_ERROR_STOP=1 \
+	-c 'CREATE ROLE app_migrate NOLOGIN' -c 'CREATE ROLE app_rw NOLOGIN'
 restic_ dump latest /backup/finance.dump |
 	docker exec -i "$name" pg_restore -U postgres -d finance --no-owner --no-acl --exit-on-error
 restic_ dump latest /backup/row_counts.tsv >"$work/expected.tsv"
@@ -67,3 +81,4 @@ fi
 tables=$(wc -l <"$work/actual.tsv" | tr -d ' ')
 step=finished
 log "restore test passed: schema $version, $tables tables, row counts match"
+hc_ping "$HC_SUCCESS" "" "ok: schema $version, $tables tables"
