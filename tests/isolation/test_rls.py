@@ -263,3 +263,44 @@ async def test_shared_view_is_read_only_and_scope_limited(
     finally:
         async with migrator.begin() as c:
             await c.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+
+
+async def test_nobody_can_write_history_that_blames_another_user(rw: AsyncEngine) -> None:
+    a, b = await create_user(rw), await create_user(rw)
+    forged = [
+        (
+            "INSERT INTO auth.audit_log (actor_id, subject_user_id, action) "
+            "VALUES (:b, :a, 'disabled_user')"
+        ),
+        (
+            "INSERT INTO ops.setting_change (actor_id, scope, key, new_value) "
+            "VALUES (:b, 'installation', 'risk.single_stock_cap', '0.9')"
+        ),
+        # A NULL ("system") actor is only allowed in system mode.
+        ("INSERT INTO auth.audit_log (actor_id, subject_user_id, action) VALUES (NULL, :a, 'x')"),
+    ]
+    for stmt in forged:
+        with pytest.raises(DBAPIError, match="row-level security"):
+            async with scoped_session(UserScope(a), rw) as s:
+                await s.execute(text(stmt), {"a": a, "b": b})
+
+
+async def test_system_worker_records_actor_null_for_that_user_only(rw: AsyncEngine) -> None:
+    a, b = await create_user(rw), await create_user(rw)
+    async with scoped_session(UserScope(a, "system"), rw) as s:
+        await s.execute(
+            text(
+                "INSERT INTO auth.audit_log (actor_id, subject_user_id, action) "
+                "VALUES (NULL, :a, 'alert_sent')"
+            ),
+            {"a": a},
+        )
+    with pytest.raises(DBAPIError, match="row-level security"):
+        async with scoped_session(UserScope(a, "system"), rw) as s:
+            await s.execute(
+                text(
+                    "INSERT INTO auth.audit_log (actor_id, subject_user_id, action) "
+                    "VALUES (NULL, :b, 'x')"
+                ),
+                {"b": b},
+            )

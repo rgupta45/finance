@@ -17,6 +17,10 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 ME = CURRENT_USER_ID
+# The actor on a history row is the session's user, or NULL only for a system worker.
+_ACTOR_IS_ME = (
+    f"(actor_id = {ME} OR (actor_id IS NULL AND current_setting('app.mode', true) = 'system'))"
+)
 
 
 def _run(statements: list[str]) -> None:
@@ -123,13 +127,16 @@ def upgrade() -> None:
     )
 
     # audit_log: add-only. A user sees entries about them or made by them.
+    # The recorded actor must be the session's own user, so nobody can write an entry
+    # that blames someone else. The one exception: a worker in `system` mode acting for
+    # a user records actor NULL ("the system") about that user.
     _run(enable_rls_sql("auth.audit_log"))
     _run(
         [
             f"CREATE POLICY involved_read ON auth.audit_log FOR SELECT "
             f"USING (subject_user_id = {ME} OR actor_id = {ME})",
             f"CREATE POLICY actor_insert ON auth.audit_log FOR INSERT "
-            f"WITH CHECK (actor_id = {ME} OR subject_user_id = {ME})",
+            f"WITH CHECK ({_ACTOR_IS_ME} AND (actor_id IS NOT NULL OR subject_user_id = {ME}))",
             "GRANT SELECT, INSERT ON auth.audit_log TO app_rw",
         ]
     )
@@ -142,9 +149,10 @@ def upgrade() -> None:
             f"CREATE POLICY visible ON {table} FOR SELECT "
             f"USING (scope <> 'user' OR scope_id = {ME})"
         )
+        actor_rule = f" AND {_ACTOR_IS_ME}" if table == "ops.setting_change" else ""
         op.execute(
             f"CREATE POLICY writable ON {table} FOR INSERT "
-            f"WITH CHECK (scope <> 'user' OR scope_id = {ME})"
+            f"WITH CHECK ((scope <> 'user' OR scope_id = {ME}){actor_rule})"
         )
     _run(
         [

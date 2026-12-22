@@ -49,8 +49,11 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), f"{MASK}:email"),
     (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), f"{MASK}:ssn"),
-    # E.164 phone numbers (+ then 8-15 digits, optional separators).
-    (re.compile(r"\+\d(?:[\s-]?\d){7,14}\b"), f"{MASK}:phone"),
+    # Phone numbers: E.164 (+ then 8-15 digits) and national forms such as (415) 555-0100,
+    # with spaces, dashes, dots or parentheses between digit groups.
+    (re.compile(r"\+\d(?:[\s.()-]{0,2}\d){7,14}\b"), f"{MASK}:phone"),
+    (re.compile(r"\(\d{3}\)\s?\d{3}[\s.-]?\d{4}\b"), f"{MASK}:phone"),
+    (re.compile(r"\b\d{3}[.-]\d{3}[.-]\d{4}\b"), f"{MASK}:phone"),
     # 9+ digits, allowing spaces or dashes between groups (cards, accounts, routing numbers).
     (re.compile(r"\b\d(?:[ -]?\d){8,}\b"), f"{MASK}:number"),
 ]

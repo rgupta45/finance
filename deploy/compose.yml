@@ -20,7 +20,9 @@ services:
     ports:
       - "127.0.0.1:5432:5432"   # localhost only, for tests and psql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U finance -d finance"]
+      # Over TCP on purpose: during first start a temporary server runs the init scripts
+      # on the Unix socket only, so this passes only once the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U finance -d finance"]
       interval: 5s
       timeout: 3s
       retries: 20
