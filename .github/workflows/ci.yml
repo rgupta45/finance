@@ -34,7 +34,7 @@ jobs:
         run: uv run pytest
 
   integration:
-    name: Integration tests (Postgres 18 + AGE)
+    name: Integration + isolation tests (Postgres 18 + AGE)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -49,8 +49,11 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U finance -d finance"
           --health-interval 5s --health-timeout 3s --health-retries 20
+    # Throwaway credentials for a CI-only container: not secrets.
     env:
-      DATABASE_URL: postgresql://finance:ci-only-throwaway@localhost:5432/finance
+      ADMIN_DATABASE_URL: postgresql://finance:ci-only-throwaway@localhost:5432/finance  # gitleaks:allow
+      MIGRATE_DATABASE_URL: postgresql://app_migrate:ci-migrate-throwaway@localhost:5432/finance  # gitleaks:allow
+      DATABASE_URL: postgresql://app_rw:ci-rw-throwaway@localhost:5432/finance  # gitleaks:allow
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,9 +62,18 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
-      - name: Create extensions (same SQL as the compose init script)
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/postgres/01-extensions.sql
-      - name: Integration tests
+      - name: Create extensions and roles (same SQL as the compose init scripts)
+        run: |
+          psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/postgres/01-extensions.sql
+          psql "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 \
+            -v migrate_pw=ci-migrate-throwaway -v rw_pw=ci-rw-throwaway \
+            -f deploy/postgres/roles.psql
+      - name: Migrations (up, down, up again)
+        run: |
+          uv run alembic upgrade head
+          uv run alembic downgrade base
+          uv run alembic upgrade head
+      - name: Integration and isolation tests
         run: uv run pytest -m integration
 
   image:
