@@ -6,7 +6,7 @@
 | **Status** | Approved (design closed 2026-12-20, D-107) |
 | **Last updated** | 2026-12-20 |
 | **Reviewers** | Project owner |
-| **Detailed design** | Component docs [C0](C0-platform.md) to [C10](C10-relationship-graph.md), [decisions.md](decisions.md) (D-001 to D-128), [lld.md](lld.md) |
+| **Detailed design** | Component docs [C0](C0-platform.md) to [C10](C10-relationship-graph.md), [decisions.md](decisions.md) (D-001 to D-133), [build-plan.md](build-plan.md), [lld.md](lld.md) |
 
 > This document summarizes the approved component designs into one architecture view. Where they disagree, the component docs and decision log win. Decision IDs (D-xxx) point into [decisions.md](decisions.md).
 
@@ -358,14 +358,15 @@ The full endpoint contracts are in [lld.md §8](lld.md).
 
 ## 8. Rollout and testing plan
 
-### 8.1 Delivery phases (proposed; finalized in the build plan)
+### 8.1 Delivery phases (finalized in [build-plan.md](build-plan.md), D-130; the build plan wins where they differ)
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | 0. Foundation | C0 platform, C2 schema and migrations, auth and user model, encryption, budget guard, CI | Isolation tests are green; backup and restore are proven |
-| 1a. Fast alerts on holdings | C1 core sources, C3 rules + LLM refinement, C5 core rules, C6 (ntfy, WhatsApp, voice, email), C7 core pages, ledger and CSV seeding | P1 end-to-end under 60 s in staging; owner UAT |
-| 1b. Recommendations in use | Paper benchmark, real-money test, ask-ticker, weekly reports | 4 weeks of stable paper trading |
+| 1a. Fast alerts on holdings | C1 core sources (including the earnings calendar), C3 rules + LLM refinement + earnings signal (D-132), C5 core rules, C6 (ntfy, WhatsApp, voice, email), C7 core pages, ledger and CSV seeding | P1 end-to-end under 60 s in staging; owner UAT |
+| 1b. Recommendations in use | Ledger, risk rules, dashboard v1, paper benchmark, weekly reports | The paper period starts; go-live after at least 8 weeks plus the D-131 criteria |
 | 1c. Learning and discovery | C4 phase, event studies and backtests; C10 graph and discovery | First approved weight proposal; first discovery digest |
-| 1d. Spending and loans | C8 with Firefly III and SimpleFIN; C9 | One month reconciled to the cent for two users |
+| 1d. Spending | C8 with Firefly III and SimpleFIN | One month reconciled to the cent for two users |
+| 1e. Loans | C9 | A refinance analysis and one approved test message |
 | 2 | Live India support, Alpaca automation (only after the D-057 criteria), native app if needed | Separate decisions |
 
 ### 8.2 Testing strategy

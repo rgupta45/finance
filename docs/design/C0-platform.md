@@ -1,6 +1,6 @@
 # C0: Platform foundation
 
-Status: **Approved** (2026-12-19) · **Amended 2026-12-19 by D-080 (per-user data keys) and D-081 (budget per user); 2026-12-20 by D-110 (credits first, 1-year plan at go-live); 2026-12-21 by D-126 (new-experience account in us-east-2, owner and Claude access, $30 budget alert) and D-127 (no 1-year discount in this account type; decide at go-live, Free plan ends Jun 20, 2027)** · Related decisions: D-004, D-007, D-013, D-029, D-035, D-043, D-045, D-069 to D-074
+Status: **Approved** (2026-12-19) · **Amended 2026-12-19 by D-080 (per-user data keys) and D-081 (budget per user); 2026-12-20 by D-110 (credits first, 1-year plan at go-live); 2026-12-21 by D-126 (new-experience account in us-east-2, owner and Claude access, $30 budget alert) and D-127 (no 1-year discount in this account type; decide at go-live, Free plan ends Jun 20, 2027), D-129 (plain CloudFormation template, deployed through GitHub OIDC)** · Related decisions: D-004, D-007, D-013, D-029, D-035, D-043, D-045, D-069 to D-074
 
 ## 1. Purpose
 C0 covers where and how everything runs:

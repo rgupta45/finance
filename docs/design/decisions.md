@@ -1093,3 +1093,95 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - We don't apply under a moderation reason, because our use isn't moderation.
   - Social signals come from **X (curated, D-109) and Bluesky**.
 - **Reason:** Social signals have zero weight in scores (D-085), so the loss is small, and misdescribing our use would break Reddit's terms.
+
+### D-129: Infrastructure as code: a plain CloudFormation template
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C0
+- **Decision:**
+  - The AWS resources are defined in one CloudFormation YAML template: EC2, firewall, Elastic IP, encrypted disk, instance role and profile.
+  - The template is checked with `cfn-lint` (MIT-0) in CI.
+  - It is deployed by GitHub Actions through a GitHub OIDC role, so no AWS keys are stored in GitHub.
+  - App updates (container images) are deployed separately from infrastructure changes.
+  - **Checked 2026-12-21:** the account allows CloudFormation stacks, container repositories, the OIDC provider and SSM Run Command.
+- **Reason:**
+  - There are about 8–10 resources.
+  - A single readable template needs no extra toolchain or bootstrap resources.
+  - It suits self-installation by others through a "Launch stack" link (D-082).
+  - CDK can import the same resources later if the setup grows.
+- **Alternatives:**
+  - AWS CDK in TypeScript or Python: needs Node.js and a bootstrap step, which is overkill for one server.
+  - Terraform: excluded, because BSL is not open source.
+  - OpenTofu: allowed, but more than we need.
+
+### D-130: Build plan and way of working
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** all
+- **Decision:**
+  - Build in the phases and milestones in [build-plan.md](build-plan.md):
+    - 0 Foundations;
+    - 1a fast path;
+    - 1b holdings and recommendations;
+    - 1c learning and discovery;
+    - 1d spending;
+    - 1e loans;
+    - then phase 2.
+  - Each milestone has a "done when" test.
+  - The assistant writes the code and tests. The owner reviews and merges each pull request.
+  - Each pull request uses a temporary branch from `main` and is squash-merged; the branch is then deleted.
+  - Paid accounts are opened only when their milestone starts.
+
+### D-131: The paper period, the weekly report and the go-live criteria
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C4, C5, C6
+- **Decision:**
+  - The paper period runs **at least 8 weeks**, and longer until the minimum track-record length (D-119) is met.
+  - **The weekly report also includes:**
+    - hit rate and returns after recommendations (1/5/20 days);
+    - **calibration** of the buy/hold/sell probabilities;
+    - **agreement with analyst consensus** (Finnhub recommendation trends), and who was right when they disagreed.
+  - **Go-live criteria:**
+    - no missed P1 on a held stock;
+    - 95% of P1/P2 alerts under 60 s;
+    - the isolation tests clean;
+    - a restore test passed;
+    - 4 weeks within budget;
+    - owner sign-off.
+  - At go-live: the Paid plan and the discount decision (D-127), the voice number (D-112), a real WhatsApp number, and the $1,000 real test (D-056).
+- **Reason:** It measures whether the system adds value beyond what brokers already show (analyst consensus), and gates real money on measured evidence.
+
+### D-132: Earnings signal in phase 1
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C1, C3, C5, C6
+- **Decision:**
+  - **Calendar:** the date and consensus EPS and revenue estimates for each held or watched company are stored daily, as known at that time (point in time). Comparisons always use the consensus **as it stood before the release**.
+  - **Heads-up:** a **P3** in the morning digest on the day before a held company reports. It shows the historical worst earnings-day drop and the possible position loss (D-116). This is code only.
+  - **Release (fast path):**
+    - Sources: the Alpaca/Benzinga news stream, EDGAR 8-K Item 2.02 with the attached press release, and company press-release feeds.
+    - Code reads standard headline patterns.
+    - Haiku extracts adjusted and GAAP EPS, revenue and guidance from the press-release text. **Every number carries its exact quote**, and code checks that the quote and the number appear in the source. If a check fails, the field is left empty and never guessed.
+    - Code computes the EPS and revenue surprise against the calendar consensus, comparing like with like (adjusted with adjusted). The Benzinga headline estimate is a cross-check, and a large disagreement is shown in the alert.
+    - Code classifies guidance as raised, maintained, lowered or initiated. It is compared with the next-quarter consensus when the calendar has it, otherwise with the company's previous guidance.
+    - The after-hours price shock (D-117, D-118) shows whether the market agrees.
+  - **Alerts:**
+    - Held stocks get **P2**, and **P1** on a large miss plus a guidance cut, or on a P1 price shock.
+    - Watched stocks get P3.
+    - Severe events always alert (D-088).
+  - **Confirmation:**
+    - Finnhub actuals are read later the same day.
+    - The 10-Q/10-K XBRL figures are read by code when filed, and mismatches with the extracted values are flagged.
+  - **Scoring:** a new plug-in, starting at **weight 0** (D-037). C4's event studies measure beats, misses and guidance changes, including drift after earnings, before any weight is proposed.
+  - **Phase 2:** earnings-call transcripts and tone, if a free source is found.
+- **Reason:** Beat/miss and guidance move stocks more than most news. The fast path doesn't depend on any provider's update speed, and no number is ever invented by the model.
+
+### D-133: Finnhub free plan for earnings data (tested 2026-12-21)
+- **Date:** 2026-12-21 · **Status:** Accepted · **Component:** C1
+- **Finding:** tested with the owner's free key; the key was never shown or stored.
+  - **Free:**
+    - the earnings calendar: date, hour, quarter, consensus EPS and revenue estimates, and actuals after release, for all US companies;
+    - EPS surprises for the last 4 quarters;
+    - monthly analyst recommendation trends (strong buy to strong sell counts).
+  - **Paid (403):** multi-period EPS and revenue estimate endpoints, and price targets.
+  - The `hour` field (before or after market) was empty in the samples.
+- **Decision:**
+  - Use the free calendar (polled daily, stored point in time), the surprises and the recommendation trends.
+  - Paid endpoints aren't used.
+  - When `hour` is empty, the release time is taken from the release itself.
+  - **Still to check before building the adapter:**
+    - Finnhub's terms for personal use of the free plan;
+    - whether its EPS estimates are adjusted or GAAP. The Benzinga cross-check covers this.

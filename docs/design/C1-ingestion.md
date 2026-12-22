@@ -1,6 +1,6 @@
 # C1: Data ingestion
 
-Status: **Approved** (2026-12-16) · Amended 2026-12-16 by D-042 (trading halts), D-044 (X cap $15, which supersedes D-036) and D-058 (on-demand backfill, ETF holdings) · **Amended 2026-12-20 by D-108 (stream 30 stocks, poll the rest every minute) and D-109 (X: about 20 accounts within $15) and D-121 (edgartools as the SEC client); 2026-12-21 by D-128 (Reddit dropped)** · Related decisions: D-004, D-009, D-014, D-022, D-027, D-031 to D-035, D-042 to D-044
+Status: **Approved** (2026-12-16) · Amended 2026-12-16 by D-042 (trading halts), D-044 (X cap $15, which supersedes D-036) and D-058 (on-demand backfill, ETF holdings) · **Amended 2026-12-20 by D-108 (stream 30 stocks, poll the rest every minute) and D-109 (X: about 20 accounts within $15) and D-121 (edgartools as the SEC client); 2026-12-21 by D-128 (Reddit dropped) and D-133 (Finnhub free earnings calendar, surprises and recommendation trends)** · Related decisions: D-004, D-009, D-014, D-022, D-027, D-031 to D-035, D-042 to D-044
 
 ## 1. Purpose
 C1 brings every external data source into the platform. It turns each source's data into one standard event shape, removes duplicates, and publishes the result to the event queue and the C2 store. It also watches its own sources, so a broken feed never goes unnoticed.
@@ -41,6 +41,8 @@ There is one **adapter per source**, and every adapter follows the same interfac
 | SEC filings | EDGAR latest filings: 8-K, Form 4 | Poll 1 min | 1–10 min |
 | Trading halts | Nasdaq and NYSE trading-halt feeds (D-042) | Poll 1 min | ~1 min |
 | Fundamentals | EDGAR XBRL financial data, with filing dates (D-028) | Batch | Daily |
+| **Earnings calendar and consensus** | Finnhub free earnings calendar: date, hour, consensus EPS and revenue estimates, actuals after release, stored point in time (D-132, D-133) | Batch, plus polling on report days | Daily; minutes on report days |
+| Earnings surprises and analyst consensus | Finnhub: EPS surprises (last 4 quarters), monthly recommendation trends (D-133) | Batch | Daily / monthly |
 | Fund holdings | EDGAR 13F | Batch | Quarterly |
 | ETF holdings | EDGAR N-PORT (D-058) | Batch, and on demand | Quarterly |
 | **On-demand backfill** | For a ticker the owner asks about: recent daily prices, Alpaca news history, recent EDGAR filings (D-058) | On request | ~1 min |

@@ -1,6 +1,6 @@
 # C3: Signal engine
 
-Status: **Approved** (2026-12-16) · **Amended 2026-12-20 by D-117 (robust "normal" volatility) and D-118 (moves measured against the market with a time-varying beta)** · Related decisions: D-025, D-027, D-037 to D-043, D-046
+Status: **Approved** (2026-12-16) · **Amended 2026-12-21 by D-132 (earnings signal)** · **Amended 2026-12-20 by D-117 (robust "normal" volatility) and D-118 (moves measured against the market with a time-varying beta)** · Related decisions: D-025, D-027, D-037 to D-043, D-046
 
 ## 1. Purpose
 C3 turns events from C1 into **scored signals** and keeps each company's **buy/hold/sell score** up to date. That includes effects that spread through the relationship graph.
@@ -42,6 +42,7 @@ Every signal type is a module with the same interface:
 | **Filing signals** | Material SEC events | 8-K item codes map to severity, e.g. 4.02 (financials can't be relied on) is critical, 5.02 (officer change) is high, 1.01 (material agreement) is a possible deal. Several Form 4 insider sales within days are flagged |
 | **Trading halt** | An exchange halting a stock | From the halt feeds added to C1 (D-042). Always high severity; often the first sign of news |
 | **Social surge** | A sudden rise in mentions | The current mention rate compared with normal, plus tone. Uses Bluesky and X within the X budget (D-044); Reddit dropped (D-128) |
+| **Earnings** (D-132) | Beat or miss against the consensus as it stood before the release, guidance raised, maintained, lowered or initiated, and the market's reaction | Code reads the calendar consensus and standard headline patterns. Haiku extracts EPS, revenue and guidance from the press release, each with an exact quote that code verifies. Code computes the surprise and the guidance change. XBRL confirms later. Starts at weight 0 |
 | **Corroboration** | How much to trust a story | Independent sources in the duplicate cluster (D-033). A filing or wire story counts more than social posts |
 
 The initial **category list** and **severity scale** are settings, so categories can be added without code changes.

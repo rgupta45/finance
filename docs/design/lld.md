@@ -52,7 +52,7 @@ finance/                         # repo root (existing python-starter layout)
 │   │   ├── health.py            # heartbeats, lag, first-reporter stats
 │   │   ├── watchlist.py         # auto watch list → price subscriptions
 │   │   └── adapters/            # alpaca_news.py, alpaca_bars.py, edgar_latest.py (edgartools, D-121), halts.py,
-│   │                            # press_rss.py, finnhub.py, x_curated.py,
+│   │                            # press_rss.py, finnhub.py, x_curated.py, finnhub_earnings.py (D-133),
 │   │                            # bluesky.py, gdelt.py, fred.py, edgar_xbrl.py, openfigi.py, ...
 │   ├── quant/                   # shared maths, pure functions on arrays (D-116 to D-119)
 │   │   ├── volatility.py        # robust baseline (median/MAD), EWMA; GARCH(1,1) plug-in via `arch`
@@ -64,7 +64,7 @@ finance/                         # repo root (existing python-starter layout)
 │   ├── signals/                 # C3
 │   │   ├── registry.py          # SignalPlugin protocol + registration
 │   │   ├── plugins/             # news_severity.py, price_shock.py, filing.py, halt.py,
-│   │   │                        # social_surge.py, corroboration.py
+│   │   │                        # social_surge.py, corroboration.py, earnings.py (D-132)
 │   │   ├── classify_rules.py    # stage-1 rules
 │   │   ├── classify_llm.py      # stage-2 Haiku/Opus refinement
 │   │   ├── propagate.py         # graph propagation
@@ -215,6 +215,8 @@ async def get_setting(key: str, scope: UserScope | None = None,
 | `risk.theme_cap_base` / `theme_cap_bonus_max` | 0.35 / 0.25 | D-048 |
 | `risk.max_loss_per_trade` | 0.01 | D-051 |
 | `risk.max_gap_loss` / `gap_percentile` / `gap_lookback_years` | 0.03 / 0.99 / 3 | D-116 |
+| `earnings.p1_eps_miss_pct` / `earnings.p1_requires_guidance_cut` | -10 / true (starting values) | D-132 |
+| `earnings.consensus_disagreement_pct` | 5 (flag when Finnhub and headline estimates differ by more) | D-132 |
 | `risk.review_drawdown_longterm` | 0.25 | D-047 |
 | `risk.dip_stages` | [-0.10, -0.20, -0.30] | D-050 |
 | `risk.early_ideas_cap` / `per_position` | 0.10 / 0.03 | D-094 |
@@ -383,6 +385,18 @@ CREATE TABLE market.price_1min (
   PRIMARY KEY (listing_id, ts)
 ) PARTITION BY RANGE (ts);                             -- monthly partitions created by a batch job
 
+-- Earnings calendar and consensus, point in time (D-132, D-133): one row per fetch that changed values.
+CREATE TABLE market.earnings_calendar (
+  listing_id      UUID NOT NULL REFERENCES ref.listing,
+  fiscal_year     INT NOT NULL, fiscal_quarter INT NOT NULL,
+  report_date     DATE, report_hour TEXT,                 -- bmo | amc | '' (unknown)
+  eps_estimate    NUMERIC(18,6), revenue_estimate NUMERIC(24,2),
+  eps_actual      NUMERIC(18,6), revenue_actual   NUMERIC(24,2),
+  source          TEXT NOT NULL DEFAULT 'finnhub',
+  known_at        TIMESTAMPTZ NOT NULL,                   -- when we fetched these values
+  PRIMARY KEY (listing_id, fiscal_year, fiscal_quarter, known_at)
+);
+
 CREATE TABLE market.corporate_action (
   action_id  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   listing_id UUID NOT NULL REFERENCES ref.listing,
@@ -474,6 +488,20 @@ CREATE TABLE signals.signal (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX ix_signal_company_time ON signals.signal (company_id, created_at DESC);
+
+-- One row per earnings release (D-132). Extracted values carry their source quote.
+CREATE TABLE signals.earnings_event (
+  earnings_event_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  company_id        UUID NOT NULL, fiscal_year INT NOT NULL, fiscal_quarter INT NOT NULL,
+  released_at       TIMESTAMPTZ NOT NULL, source_event_ids UUID[] NOT NULL,
+  eps_adjusted      NUMERIC(18,6), eps_gaap NUMERIC(18,6), revenue NUMERIC(24,2),
+  eps_consensus     NUMERIC(18,6), revenue_consensus NUMERIC(24,2),  -- as known before release
+  eps_surprise_pct  NUMERIC(9,4), revenue_surprise_pct NUMERIC(9,4),
+  guidance_change   TEXT,                                   -- raised | maintained | lowered | initiated | none
+  quotes            JSONB NOT NULL,                         -- field -> exact source quote
+  xbrl_confirmed    BOOLEAN NOT NULL DEFAULT false, mismatch JSONB,
+  UNIQUE (company_id, fiscal_year, fiscal_quarter)
+);
 
 CREATE TABLE signals.company_score (
   company_id  UUID NOT NULL REFERENCES ref.company,
@@ -1135,6 +1163,14 @@ Every outcome is kept for the "how recommendations turned out" view and for C4's
 43. `test_risk_contributions_sum_to_portfolio_volatility`
 44. `test_block_bootstrap_is_seeded_and_reproducible` (D-124)
 45. `test_stress_replay_uses_sector_proxy_for_missing_history`
+
+**Earnings (D-132, D-133):**
+
+46. `test_earnings_uses_consensus_known_before_release`
+47. `test_earnings_extraction_rejects_numbers_missing_from_quote`
+48. `test_earnings_compares_adjusted_with_adjusted`
+49. `test_earnings_large_miss_and_guidance_cut_is_p1_for_holders`
+50. `test_earnings_xbrl_mismatch_is_flagged`
 
 ---
 
