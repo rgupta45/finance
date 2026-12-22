@@ -160,8 +160,8 @@ Prices from the AWS Price List API (`aws pricing get-products`), checked 2026-12
 - This is **above the $20–24 in D-069/D-070**, which assumed the 1-year plan. That plan
   is unavailable in this account type until go-live (D-127). The $100 credit covers about
   three months.
-- **The $30 monthly budget alert (D-126) will fire** on the forecast. Either raise it to
-  about $35, or accept the alerts until go-live.
+- **The monthly budget alert (D-126) is $35** (raised from $30 on 2026-12-22), just above the
+  ~$31 expected, so it only fires if something costs more than planned.
 - A final snapshot of the data volume is kept if the stack is deleted ($0.05/GB-month
   of data stored).
 - Outbound data transfer: AWS includes 100 GB a month free (from its data-transfer pricing page, not re-checked here), far above our use.

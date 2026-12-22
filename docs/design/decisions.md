@@ -1066,6 +1066,7 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **Owner access:** Builder ID login with an authenticator app. The CLI uses `aws login`, which gives short-lived credentials. No long-lived access keys exist.
   - **Claude's access:** an IAM role, `claude-readonly`, with AWS `ReadOnlyAccess` plus an explicit deny on reading secret values (Parameter Store values, Secrets Manager values, KMS decrypt). Only the owner's login can assume it. Changes are made only with the owner's login and approval.
   - **A monthly cost budget of $30**, counted before credits, emails the project mailbox at 50%, 80% and 100% of actual spend, and when the month is forecast to go over $30.
+  - **Raised to $35 on 2026-12-22** (owner approved): the server stack costs about $31/month on demand (see `docs/runbooks/aws-setup.md`), so a $30 forecast alert would fire every month.
 - **Reason:** AWS assigns the region in this account type. The access setup keeps the AI assistant unable to change resources or see secrets.
 
 ### D-127: The 1-year discount is unavailable in this account type, and the Free plan ends Jun 20, 2027 (amends D-110)
