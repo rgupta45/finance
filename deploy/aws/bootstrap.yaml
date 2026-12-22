@@ -1,8 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   finance bootstrap (deployed once by the owner): GitHub OIDC trust, the image
-  repository, and the narrowly scoped roles GitHub Actions uses to deploy the app and
-  the server stack (D-129). No long-lived AWS keys exist anywhere.
+  repository, the server's own role, and the narrowly scoped roles GitHub Actions uses
+  to deploy the app and the server stack (D-129). No long-lived AWS keys exist anywhere.
 
 Parameters:
   GitHubRepo:
@@ -164,8 +164,8 @@ Resources:
       Tags:
         - { Key: Project, Value: finance }
 
-  # Permissions CloudFormation uses to build the server stack. Any IAM role it creates
-  # must carry InstanceBoundary, so a change to stack.yaml can never mint an admin role.
+  # Permissions CloudFormation uses to build the server stack. It has no IAM create or
+  # update rights: the only role it touches is ServerRole, which it may pass to EC2.
   StackExecutionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -219,6 +219,7 @@ Resources:
                   - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
                   - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*
                   - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/* # rebuild from a snapshot
               # Tags may be written only when they label the resource Project=finance
               # (CloudFormation tags some resources right after creating them).
               - Sid: TagOnlyAsFinance
@@ -315,119 +316,77 @@ Resources:
                 Condition:
                   StringEquals:
                     iam:AWSServiceName: events.amazonaws.com
-              - Sid: CreateRolesOnlyWithTheBoundary
-                Effect: Allow
-                Action:
-                  - iam:CreateRole
-                  - iam:PutRolePolicy
-                  - iam:AttachRolePolicy
-                  - iam:PutRolePermissionsBoundary
-                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/finance-server-*
-                Condition:
-                  StringEquals:
-                    iam:PermissionsBoundary: !Ref InstanceBoundary
-              - Sid: ManageServerRoles
-                Effect: Allow
-                Action:
-                  - iam:DeleteRole
-                  - iam:DeleteRolePolicy
-                  - iam:DetachRolePolicy
-                  - iam:GetRole
-                  - iam:GetRolePolicy
-                  - iam:ListAttachedRolePolicies
-                  - iam:ListRolePolicies
-                  - iam:TagRole
-                  - iam:UntagRole
-                  - iam:UpdateAssumeRolePolicy
-                  - iam:UpdateRole
-                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/finance-server-*
-              - Sid: NeverRemoveTheBoundary
-                Effect: Deny
-                Action: iam:DeleteRolePermissionsBoundary
-                Resource: "*"  # a Deny: wider is safer
-              - Sid: InstanceProfiles
-                Effect: Allow
-                Action:
-                  - iam:AddRoleToInstanceProfile
-                  - iam:CreateInstanceProfile
-                  - iam:DeleteInstanceProfile
-                  - iam:GetInstanceProfile
-                  - iam:RemoveRoleFromInstanceProfile
-                  - iam:TagInstanceProfile
-                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/finance-server-*
+              # The server's role lives in this (owner-deployed) stack, so CloudFormation
+              # never creates or edits IAM roles; it can only hand this one to the server.
               - Sid: GiveTheServerItsRole
                 Effect: Allow
                 Action: iam:PassRole
-                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/finance-server-*
+                Resource: !GetAtt ServerRole.Arn
                 Condition:
                   StringEquals:
                     iam:PassedToService: ec2.amazonaws.com
       Tags:
         - { Key: Project, Value: finance }
 
-  # The most any server role can ever do, whatever its own policies say.
-  InstanceBoundary:
-    Type: AWS::IAM::ManagedPolicy
+  # ---- the server's own identity ------------------------------------------------------
+  # Defined here, not in stack.yaml, so a change to the server template can never change
+  # who may use this role (only EC2) or what it may do.
+  ServerRole:
+    Type: AWS::IAM::Role
     Properties:
-      ManagedPolicyName: finance-server-boundary
-      Description: Permissions boundary for every role the server stack creates.
-      PolicyDocument:
+      RoleName: finance-server-instance
+      AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
-          - Sid: SessionManagerAndAgent
-            Effect: Allow
-            Action:
-              - ssm:UpdateInstanceInformation
-              - ssm:ListAssociations
-              - ssm:ListInstanceAssociations
-              - ssm:DescribeAssociation
-              - ssm:GetDeployablePatchSnapshotForInstance
-              - ssm:GetDocument
-              - ssm:DescribeDocument
-              - ssm:GetManifest
-              - ssm:PutComplianceItems
-              - ssm:PutConfigurePackageResult
-              - ssm:PutInventory
-              - ssm:UpdateAssociationStatus
-              - ssm:UpdateInstanceAssociationStatus
-              - ssmmessages:CreateControlChannel
-              - ssmmessages:CreateDataChannel
-              - ssmmessages:OpenControlChannel
-              - ssmmessages:OpenDataChannel
-              - ec2messages:AcknowledgeMessage
-              - ec2messages:DeleteMessage
-              - ec2messages:FailMessage
-              - ec2messages:GetEndpoint
-              - ec2messages:GetMessages
-              - ec2messages:SendReply
-            Resource: "*"  # a ceiling, same scope as AmazonSSMManagedInstanceCore; ssmmessages/ec2messages have no resource-level permissions
-          - Sid: ReadOnlyItsOwnSecrets
-            Effect: Allow
-            Action:
-              - ssm:GetParameter
-              - ssm:GetParameters
-              - ssm:GetParametersByPath
-            Resource:
-              - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod
-              - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod/*
-          - Sid: DecryptOnlyThroughParameterStore
-            Effect: Allow
-            Action: kms:Decrypt
-            Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
-            Condition:
-              StringEquals:
-                kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
-          - Sid: EcrLogin
-            Effect: Allow
-            Action: ecr:GetAuthorizationToken
-            Resource: "*"  # GetAuthorizationToken has no resource-level permissions
-          - Sid: PullImagesFromOneRepository
-            Effect: Allow
-            Action:
-              - ecr:BatchCheckLayerAvailability
-              - ecr:BatchGetImage
-              - ecr:GetDownloadUrlForLayer
-            Resource: !GetAtt ApiRepository.Arn
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore # Session Manager, Run Command
+      Policies:
+        - PolicyName: read-secrets-pull-images-signal
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOnlyItsOwnSecrets
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod/*
+              - Sid: DecryptOnlyThroughParameterStore
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+              - Sid: EcrLogin
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"  # GetAuthorizationToken has no resource-level permissions
+              - Sid: PullFromOneRepository
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !GetAtt ApiRepository.Arn
+              - Sid: SignalFirstBoot
+                Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ServerStackName}/*
+      Tags:
+        - { Key: Project, Value: finance }
+
+  ServerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: finance-server-instance
+      Roles: [!Ref ServerRole]
 
 Outputs:
   AppDeployRoleArn:
@@ -439,8 +398,8 @@ Outputs:
   StackExecutionRoleArn:
     Description: Pass as --role-arn when creating the server stack.
     Value: !GetAtt StackExecutionRole.Arn
-  InstanceBoundaryArn:
-    Description: Pass as the InstanceBoundaryArn parameter of the server stack.
-    Value: !Ref InstanceBoundary
+  ServerInstanceProfileName:
+    Description: Pass as the InstanceProfileName parameter of the server stack.
+    Value: !Ref ServerInstanceProfile
   EcrRepositoryUri:
     Value: !GetAtt ApiRepository.RepositoryUri

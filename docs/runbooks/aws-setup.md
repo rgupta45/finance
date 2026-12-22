@@ -17,16 +17,16 @@ aws login                                     # if your session has expired
 aws sts get-caller-identity --query Arn       # should show AccountFullAccessRole
 ```
 
-You also need, from the 0.3b runbook: a deSEC account and name, a Cloudflare R2 bucket
+You also need, from the 0.3b runbook: a DuckDNS account and subdomain (D-137), a Cloudflare R2 bucket
 and keys, and two healthchecks.io check URLs.
 
 ## 1. Bootstrap stack (once)
 
-Creates the GitHub trust (OIDC), the `finance-api` image repository, and three narrowly
-scoped roles: one for app deploys, one for infrastructure change sets, and the role
-CloudFormation itself uses. Any role the server stack creates must carry the
-`finance-server-boundary` permissions boundary, so a template change can never create an
-admin role.
+Creates the GitHub trust (OIDC), the `finance-api` image repository, the **server's own
+role** (read `/finance/prod/*`, pull images, Session Manager), and three narrowly scoped
+roles: app deploys, infrastructure change sets, and the role CloudFormation itself uses.
+The server's role lives here, in the stack only you deploy, so a change to the server
+template can never change who may use that role or what it may do.
 
 ```bash
 aws cloudformation deploy --stack-name finance-bootstrap \
@@ -51,7 +51,7 @@ for n in postgres_password app_migrate_password app_rw_password master_kek blind
   deploy/scripts/put-secret.sh --generate "$n"
 done
 # Copied from Bitwarden / provider dashboards (you type or paste them):
-for n in domain desec_token r2_access_key_id r2_secret_access_key r2_bucket_url \
+for n in domain duckdns_token r2_access_key_id r2_secret_access_key r2_bucket_url \
          healthchecks_backup_url healthchecks_heartbeat_url \
          alpaca_key alpaca_secret finnhub_key fred_key x_bearer bluesky_app_password; do
   deploy/scripts/put-secret.sh "$n"
@@ -70,25 +70,25 @@ AMI_ID=$(aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al202
   --query Parameter.Value --output text)
 EXEC_ROLE=$(aws cloudformation describe-stacks --stack-name finance-bootstrap \
   --query "Stacks[0].Outputs[?OutputKey=='StackExecutionRoleArn'].OutputValue" --output text)
-BOUNDARY=$(aws cloudformation describe-stacks --stack-name finance-bootstrap \
-  --query "Stacks[0].Outputs[?OutputKey=='InstanceBoundaryArn'].OutputValue" --output text)
 
 aws cloudformation deploy --stack-name finance --template-file deploy/aws/stack.yaml \
   --role-arn "$EXEC_ROLE" --capabilities CAPABILITY_NAMED_IAM --tags Project=finance \
-  --parameter-overrides ImageId="$AMI_ID" VpcId="$VPC_ID" AvailabilityZone=us-east-2a \
-    InstanceBoundaryArn="$BOUNDARY"
+  --parameter-overrides ImageId="$AMI_ID" VpcId="$VPC_ID" AvailabilityZone=us-east-2a
 aws cloudformation update-termination-protection --stack-name finance --enable-termination-protection
 aws cloudformation describe-stacks --stack-name finance --query 'Stacks[0].Outputs' --output table
 ```
 
 The server installs Docker, mounts the data volume at `/srv/finance`, turns on automatic
 security updates and clones this repository to `/opt/finance` (log:
-`/var/log/finance-bootstrap.log`).
+`/var/log/finance-bootstrap.log`). The stack only reports success once that first boot has
+finished and signalled; if any step fails, the stack fails and rolls back instead of
+leaving a half-built server.
 
 ## 4. Point the name at the server
 
-Set your deSEC name's A record to the stack's `PublicIp` output (the Elastic IP, which
-doesn't change). The 0.3b scripts can keep it updated with `desec_token`.
+On duckdns.org, set your subdomain's IP to the stack's `PublicIp` output (the Elastic IP,
+which doesn't change). The 0.3b scripts can keep it updated with `duckdns_token`. Caddy then
+gets a free Let's Encrypt certificate over port 80, so the site is served over HTTPS.
 
 ## 5. GitHub repository variables (not secrets)
 
@@ -100,8 +100,7 @@ gh variable set AWS_CFN_EXEC_ROLE_ARN --body "$EXEC_ROLE"
 gh variable set STACK_IMAGE_ID --body "$AMI_ID"
 gh variable set STACK_VPC_ID --body "$VPC_ID"
 gh variable set STACK_AVAILABILITY_ZONE --body us-east-2a
-gh variable set STACK_INSTANCE_BOUNDARY_ARN --body "$BOUNDARY"
-gh variable set DEPLOY_ENABLED --body true          # turns on the Deploy app workflow
+gh variable set DEPLOY_ENABLED --body true          # turns on Deploy app (needs 0.3b's deploy.sh on main)
 gh variable set INFRA_DEPLOY_ENABLED --body true    # turns on the Deploy infrastructure workflow
 # Optional: deploy automatically after CI passes on main (otherwise you start each deploy).
 # gh variable set AUTO_DEPLOY --body true
@@ -122,6 +121,27 @@ First deploy: GitHub → Actions → **Deploy app** → Run workflow (on `main`)
 
 Later infrastructure changes: **Deploy infrastructure** → Run workflow with `execute`
 off to preview the change set, then again with `execute` on.
+
+## Rebuild the server (new OS image)
+
+Security updates are applied in place, so this is rarely needed. Changing `ImageId` or the
+zone **replaces** the server, which a plain update can't do while the data volume is
+attached and termination protection is on. Instead, rebuild from a snapshot:
+
+```bash
+# 1. Take a fresh backup (0.3b's backup script) and note the data volume id.
+# 2. Delete the stack: the data volume gets a final snapshot (DeletionPolicy: Snapshot).
+aws cloudformation update-termination-protection --stack-name finance --no-enable-termination-protection
+aws ec2 modify-instance-attribute --instance-id "$INSTANCE" --no-disable-api-termination
+aws cloudformation delete-stack --stack-name finance
+aws cloudformation wait stack-delete-complete --stack-name finance
+SNAP=$(aws ec2 describe-snapshots --owner-ids self --filters Name=volume-id,Values=<old data volume id> \
+  --query 'reverse(sort_by(Snapshots,&StartTime))[0].SnapshotId' --output text)
+# 3. Create the stack again (step 3 above) with the new AMI and DataSnapshotId="$SNAP".
+# 4. The Elastic IP is new: update the DuckDNS record (step 4).
+```
+
+Changing `InstanceType` is different: it's an in-place stop and start, not a rebuild.
 
 ## Expected monthly cost (on demand, us-east-2)
 

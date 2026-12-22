@@ -13,7 +13,9 @@ Metadata:
       - Label: { default: Disks }
         Parameters: [RootVolumeGiB, DataVolumeGiB]
       - Label: { default: From the bootstrap stack }
-        Parameters: [InstanceBoundaryArn, EcrRepositoryName]
+        Parameters: [InstanceProfileName, EcrRepositoryName]
+      - Label: { default: Rebuild only }
+        Parameters: [DataSnapshotId]
       - Label: { default: Code }
         Parameters: [RepoUrl, RepoRef]
 
@@ -25,12 +27,15 @@ Parameters:
       aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
       An explicit id (rather than the SSM path) means a stack update never replaces the
       server just because AWS published a newer image. Security updates are applied in
-      place by dnf-automatic.
+      place by dnf-automatic. Changing this replaces the server: use the runbook's
+      rebuild procedure instead of a plain update.
   InstanceType:
     Type: String
     Default: t4g.medium
     AllowedValues: [t4g.small, t4g.medium, t4g.large]
-    Description: t4g.medium is the sized choice (LLD 2.1, about 3.2 GB of 4 GB used).
+    Description: >-
+      t4g.medium is the sized choice (LLD 2.1, about 3.2 GB of 4 GB used). Changing it is
+      an in-place update (a stop and start), not a replacement.
   CpuCredits:
     Type: String
     Default: standard
@@ -57,10 +62,20 @@ Parameters:
     MinValue: 10
     MaxValue: 200
     Description: Docker images and volumes (Postgres), mounted at /srv/finance.
-  InstanceBoundaryArn:
+  InstanceProfileName:
     Type: String
-    AllowedPattern: "^arn:aws[a-z-]*:iam::[0-9]{12}:policy/finance-server-boundary$"
-    Description: Output InstanceBoundaryArn of the bootstrap stack.
+    Default: finance-server-instance
+    AllowedPattern: "^finance-server-instance$"
+    Description: >-
+      Output ServerInstanceProfileName of the bootstrap stack. The server's role is
+      defined there, so this template can't change what the server may do.
+  DataSnapshotId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^(snap-[0-9a-f]+)?$"
+    Description: >-
+      Leave empty. Only when rebuilding the server: the final snapshot of the old data
+      volume, so the new server starts with the same data (runbook, "Rebuild the server").
   EcrRepositoryName:
     Type: String
     Default: finance-api
@@ -75,62 +90,10 @@ Parameters:
     Default: main
     AllowedPattern: "^[A-Za-z0-9._/-]+$"
 
+Conditions:
+  RestoreFromSnapshot: !Not [!Equals [!Ref DataSnapshotId, ""]]
+
 Resources:
-  # ---- identity ---------------------------------------------------------------------
-  InstanceRole:
-    Type: AWS::IAM::Role
-    Properties:
-      RoleName: finance-server-instance
-      PermissionsBoundary: !Ref InstanceBoundaryArn
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal: { Service: ec2.amazonaws.com }
-            Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
-      Policies:
-        - PolicyName: read-secrets-and-pull-images
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Sid: ReadOnlyItsOwnSecrets
-                Effect: Allow
-                Action:
-                  - ssm:GetParameter
-                  - ssm:GetParameters
-                  - ssm:GetParametersByPath
-                Resource:
-                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod
-                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod/*
-              - Sid: DecryptOnlyThroughParameterStore
-                Effect: Allow
-                Action: kms:Decrypt
-                Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
-                Condition:
-                  StringEquals:
-                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
-              - Sid: EcrLogin
-                Effect: Allow
-                Action: ecr:GetAuthorizationToken
-                Resource: "*" # this action can't be scoped to a resource
-              - Sid: PullFromOneRepository
-                Effect: Allow
-                Action:
-                  - ecr:BatchCheckLayerAvailability
-                  - ecr:BatchGetImage
-                  - ecr:GetDownloadUrlForLayer
-                Resource: !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepositoryName}
-      Tags:
-        - { Key: Project, Value: finance }
-
-  InstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Properties:
-      InstanceProfileName: finance-server-instance
-      Roles: [!Ref InstanceRole]
-
   # ---- network ----------------------------------------------------------------------
   # HTTPS (443) and HTTP (80, which Caddy redirects to HTTPS and uses for certificate
   # checks). No SSH: the owner connects through Session Manager (D-136).
@@ -150,8 +113,8 @@ Resources:
         - { Key: Project, Value: finance }
 
   # ---- disks --------------------------------------------------------------------------
-  # Data lives on its own encrypted volume, so the server can be rebuilt (new image, new
-  # instance type) without touching Postgres. Removing the stack takes a final snapshot.
+  # Data lives on its own encrypted volume. Deleting the stack takes a final snapshot, and
+  # a rebuilt stack can start from it (DataSnapshotId), so Postgres survives a rebuild.
   DataVolume:
     Type: AWS::EC2::Volume
     DeletionPolicy: Snapshot
@@ -159,6 +122,7 @@ Resources:
     Properties:
       AvailabilityZone: !Ref AvailabilityZone
       Size: !Ref DataVolumeGiB
+      SnapshotId: !If [RestoreFromSnapshot, !Ref DataSnapshotId, !Ref AWS::NoValue]
       VolumeType: gp3
       Encrypted: true
       Tags:
@@ -185,11 +149,17 @@ Resources:
 
   Server:
     Type: AWS::EC2::Instance
+    # The stack only completes once first boot has finished and signalled success.
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT25M
     Properties:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
       AvailabilityZone: !Ref AvailabilityZone
-      IamInstanceProfile: !Ref InstanceProfile
+      IamInstanceProfile: !Ref InstanceProfileName
+      PropagateTagsToVolumeOnCreation: true # the root volume is tagged Project=finance at launch
       SecurityGroupIds: [!GetAtt WebSecurityGroup.GroupId]
       DisableApiTermination: true
       CreditSpecification: { CPUCredits: !Ref CpuCredits }
@@ -216,6 +186,15 @@ Resources:
           set -euo pipefail
           exec > >(tee -a /var/log/finance-bootstrap.log) 2>&1
           echo "finance bootstrap starting $(date -u +%FT%TZ)"
+
+          # 0. Tell CloudFormation how first boot ended (success or the failing exit code).
+          dnf -y install aws-cfn-bootstrap
+          signal() {
+            rc=$?
+            /opt/aws/bin/cfn-signal -e "$rc" --stack "${AWS::StackName}" --resource Server \
+              --region "${AWS::Region}" || true
+          }
+          trap signal EXIT
 
           # 1. Packages and automatic security updates.
           dnf -y upgrade --security
@@ -252,6 +231,11 @@ Resources:
            "log-opts": {"max-size": "50m", "max-file": "10"},
            "live-restore": true}
           JSON
+          # Docker must never start before the data volume is mounted, or it would write to
+          # the root disk and Postgres would come up empty.
+          mkdir -p /etc/systemd/system/docker.service.d
+          printf '[Unit]\nRequiresMountsFor=/srv/finance\n' > /etc/systemd/system/docker.service.d/10-data-volume.conf
+          systemctl daemon-reload
           systemctl enable --now docker
 
           # 5. Code and config locations. The server-side scripts come from the repo.
@@ -298,7 +282,7 @@ Outputs:
     Description: For `aws ssm start-session --target <id>`.
     Value: !Ref Server
   PublicIp:
-    Description: Point the deSEC name at this address.
+    Description: Point the DuckDNS name at this address (D-137).
     Value: !Ref ElasticIp
   EcrRepositoryUri:
     Value: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${EcrRepositoryName}

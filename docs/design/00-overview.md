@@ -115,7 +115,7 @@ C7 dashboard reads from C2 and the alert history
 | Item | Cap | When the cap is reached |
 |---|---|---|
 | AWS EC2 server, 1-year plan, with disk and IP address | ~$20–24 | — |
-| Web address | $0 (free deSEC subdomain; Route 53 later at ~$1.70, D-074) | — |
+| Web address | $0 (free DuckDNS subdomain, D-137; own domain later, D-074) | — |
 | Claude API | $15 | Rules-only classification, marked "not refined" |
 | WhatsApp | $5 | ntfy and email instead |
 | X/Twitter | $15 | X pauses until next month |

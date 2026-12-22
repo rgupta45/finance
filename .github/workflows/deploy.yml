@@ -59,9 +59,22 @@ jobs:
       - id: ecr
         uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
+      # Tags are immutable, so an image already pushed for this commit (an earlier attempt)
+      # is reused instead of rebuilt; re-running a deploy always works.
+      - name: Image already in ECR?
+        id: existing
+        run: |
+          if aws ecr describe-images --repository-name finance-api --image-ids "imageTag=$SHA" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"; echo "Reusing finance-api:$SHA"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.existing.outputs.found != 'true'
 
       - name: Build and push finance-api:<sha>
+        if: steps.existing.outputs.found != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -72,6 +85,8 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # The server first updates its copy of the repository to this exact commit, so the
+      # deploy script that runs is the one that was tested with this image.
       - name: Run deploy.sh on the server (SSM Run Command)
         run: |
           set -euo pipefail
@@ -80,19 +95,28 @@ jobs:
                       Name=instance-state-name,Values=running \
             --query 'Reservations[].Instances[].InstanceId' --output text)
           [ "$(wc -w <<<"$instance")" -eq 1 ] || { echo "expected one running finance server, got: '$instance'"; exit 1; }
+          params=$(jq -nc --arg sha "$SHA" '{commands: [
+            "set -euo pipefail",
+            "cd /opt/finance",
+            ("git fetch --depth 1 origin " + $sha),
+            ("git checkout --force --detach " + $sha),
+            ("deploy/scripts/deploy.sh " + $sha)]}')
           command_id=$(aws ssm send-command \
             --instance-ids "$instance" \
             --document-name AWS-RunShellScript \
             --comment "deploy ${SHA:0:12}" \
             --timeout-seconds 600 \
-            --parameters "commands=[\"/opt/finance/deploy/scripts/deploy.sh ${SHA}\"]" \
+            --parameters "$params" \
             --query Command.CommandId --output text)
           echo "SSM command $command_id on $instance"
-          if ! aws ssm wait command-executed --command-id "$command_id" --instance-id "$instance"; then
-            echo "deploy failed; server output:"
-          fi
+          # Poll until the command finishes (the built-in waiter gives up after ~100 s).
+          status=Pending
+          for _ in $(seq 1 132); do  # 132 x 5 s = 11 minutes, above the 600 s command timeout
+            sleep 5
+            status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$status" in Success|Failed|TimedOut|Cancelled) break ;; esac
+          done
           aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance" \
             --query '{status: Status, stdout: StandardOutputContent, stderr: StandardErrorContent}' --output yaml
-          status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance" \
-            --query Status --output text)
-          [ "$status" = "Success" ]
+          [ "$status" = "Success" ] || { echo "deploy finished with status: $status"; exit 1; }

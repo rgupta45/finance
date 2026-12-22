@@ -2,11 +2,12 @@ name: Deploy infrastructure
 
 # Creates or updates the server stack (deploy/aws/stack.yaml) through a CloudFormation
 # change set (D-129). Started by hand only, from main, and inert until the owner sets
-# INFRA_DEPLOY_ENABLED=true. First run with execute=false to review the change set.
+# INFRA_DEPLOY_ENABLED=true. Run with execute=false first to review the change set:
+# a "Replacement: True" row on Server means the server would be rebuilt (see the runbook).
 #
 # Repository variables (not secrets): INFRA_DEPLOY_ENABLED, AWS_REGION,
 #   AWS_INFRA_DEPLOY_ROLE_ARN, AWS_CFN_EXEC_ROLE_ARN, STACK_IMAGE_ID, STACK_VPC_ID,
-#   STACK_AVAILABILITY_ZONE, STACK_INSTANCE_BOUNDARY_ARN
+#   STACK_AVAILABILITY_ZONE
 
 on:
   workflow_dispatch:
@@ -32,6 +33,9 @@ jobs:
     timeout-minutes: 45
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      STACK: finance
+      # Unique per run, so this run only ever looks at (and executes) its own change set.
+      CHANGE_SET: run-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,39 +45,61 @@ jobs:
           role-to-assume: ${{ vars.AWS_INFRA_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: finance-infra-deploy
+
       - name: Create the change set
+        id: create
         env:
           EXEC_ROLE: ${{ vars.AWS_CFN_EXEC_ROLE_ARN }}
           IMAGE_ID: ${{ vars.STACK_IMAGE_ID }}
           VPC_ID: ${{ vars.STACK_VPC_ID }}
           AZ: ${{ vars.STACK_AVAILABILITY_ZONE }}
-          BOUNDARY: ${{ vars.STACK_INSTANCE_BOUNDARY_ARN }}
         run: |
           set -euo pipefail
-          aws cloudformation deploy \
-            --stack-name finance \
-            --template-file deploy/aws/stack.yaml \
-            --role-arn "$EXEC_ROLE" \
-            --capabilities CAPABILITY_NAMED_IAM \
-            --no-execute-changeset \
-            --no-fail-on-empty-changeset \
-            --tags Project=finance \
-            --parameter-overrides \
-              "ImageId=$IMAGE_ID" "VpcId=$VPC_ID" "AvailabilityZone=$AZ" \
-              "InstanceBoundaryArn=$BOUNDARY"
-          arn=$(aws cloudformation list-change-sets --stack-name finance \
-            --query 'reverse(sort_by(Summaries,&CreationTime))[0].ChangeSetId' --output text 2>/dev/null || true)
-          echo "CHANGE_SET=$arn" >> "$GITHUB_ENV"
+          status=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+            --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo NONE)
+          case "$status" in
+            NONE | REVIEW_IN_PROGRESS) type=CREATE ;;
+            *_COMPLETE) type=UPDATE ;;
+            *) echo "stack is $status; fix that before changing it"; exit 1 ;;
+          esac
+          echo "type=$type" >> "$GITHUB_OUTPUT"
+          aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" \
+            --change-set-type "$type" --template-body file://deploy/aws/stack.yaml \
+            --role-arn "$EXEC_ROLE" --capabilities CAPABILITY_NAMED_IAM --tags Key=Project,Value=finance \
+            --parameters "ParameterKey=ImageId,ParameterValue=$IMAGE_ID" \
+              "ParameterKey=VpcId,ParameterValue=$VPC_ID" \
+              "ParameterKey=AvailabilityZone,ParameterValue=$AZ" >/dev/null
+          if aws cloudformation wait change-set-create-complete --stack-name "$STACK" --change-set-name "$CHANGE_SET"; then
+            echo "changes=true" >> "$GITHUB_OUTPUT"
+          else
+            reason=$(aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" \
+              --query StatusReason --output text)
+            if [[ "$reason" == *"didn't contain changes"* || "$reason" == *"No updates are to be performed"* ]]; then
+              echo "No changes to apply."
+              aws cloudformation delete-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET"
+              echo "changes=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "change set failed: $reason"; exit 1
+            fi
+          fi
+
       - name: Show the change set
-        if: env.CHANGE_SET != '' && env.CHANGE_SET != 'None'
+        if: steps.create.outputs.changes == 'true'
         run: |
-          aws cloudformation describe-change-set --change-set-name "$CHANGE_SET" \
+          aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" \
             --query 'Changes[].ResourceChange.{action: Action, resource: LogicalResourceId, type: ResourceType, replace: Replacement}' \
             --output table
+
       - name: Apply the change set
-        if: inputs.execute && env.CHANGE_SET != '' && env.CHANGE_SET != 'None'
+        if: inputs.execute && steps.create.outputs.changes == 'true'
+        env:
+          TYPE: ${{ steps.create.outputs.type }}
         run: |
-          aws cloudformation execute-change-set --change-set-name "$CHANGE_SET"
-          aws cloudformation wait stack-create-complete --stack-name finance 2>/dev/null ||
-            aws cloudformation wait stack-update-complete --stack-name finance
-          aws cloudformation describe-stacks --stack-name finance --query 'Stacks[0].Outputs' --output table
+          set -euo pipefail
+          aws cloudformation execute-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET"
+          if [ "$TYPE" = CREATE ]; then
+            aws cloudformation wait stack-create-complete --stack-name "$STACK"
+          else
+            aws cloudformation wait stack-update-complete --stack-name "$STACK"
+          fi
+          aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Outputs' --output table

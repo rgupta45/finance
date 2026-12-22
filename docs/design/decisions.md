@@ -1219,8 +1219,18 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - The owner reaches a shell with `aws ssm start-session`, which uses their AWS login with multi-factor authentication. Nothing listens on the network for it: the SSM agent on the server connects out to AWS.
   - Deploys use SSM Run Command the same way (D-129), so CI never needs a network path to the server either.
   - **Network:** the account's default VPC with a public IP and the strict firewall above. No private subnet or NAT gateway, which would cost about $32/month and adds nothing for one server.
+  - **The server's IAM role lives in the bootstrap stack** that only the owner deploys, not in the server template (refines D-129). CloudFormation, when run from GitHub Actions, can't create or edit any IAM role; it can only hand this one to the server. So no change to the server template can widen what the server, or anyone else, may do with it.
 - **Reason:**
   - The SSH door was the most-probed part of the design, and the owner's home IP changes, which would mean editing the firewall.
   - Session Manager costs nothing, ties access to the AWS login, MFA and IAM, and was confirmed allowed in this account (D-126).
 - **Two-way door:** opening SSH again is a security-group rule and a key pair.
-- **Also confirmed:** the web address stays a free deSEC subdomain (D-074), chosen by the owner at sign-up and passed to the server as the `domain` setting.
+
+### D-137: DNS: free DuckDNS subdomain (deSEC dedyn.io registrations suspended 2026-09-21) (amends D-074)
+- **Date:** 2026-12-22 · **Status:** Accepted · **Component:** C0
+- **Finding:** deSEC has suspended new dedyn.io registrations (since 2026-09-21), so the planned free deSEC subdomain isn't available.
+- **Decision:**
+  - The web address is a **free DuckDNS subdomain** (`<name>.duckdns.org`), registered by the owner with the project email.
+  - The name itself stays out of the repository. The server receives it as the `domain` secret, and the DuckDNS update token as `duckdns_token` (Parameter Store, D-071).
+  - HTTPS is unchanged: Caddy gets a free Let's Encrypt certificate for the subdomain over port 80 and serves everything over 443. DuckDNS only answers "which IP is this name"; it never sees the traffic.
+- **Risk:** DuckDNS is a free service run by volunteers, with no guarantees. An outage affects incoming webhooks and the dashboard, not outgoing alerts (same as the deSEC risk in C0).
+- **Two-way door:** moving to deSEC (if it reopens) or our own domain (D-074) means pointing the new name at the Elastic IP and changing the `domain` value.

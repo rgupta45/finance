@@ -1,6 +1,6 @@
 # C0: Platform foundation
 
-Status: **Approved** (2026-12-19) · **Amended 2026-12-19 by D-080 (per-user data keys) and D-081 (budget per user); 2026-12-20 by D-110 (credits first, 1-year plan at go-live); 2026-12-21 by D-126 (new-experience account in us-east-2, owner and Claude access, $30 budget alert) and D-127 (no 1-year discount in this account type; decide at go-live, Free plan ends Jun 20, 2027), D-129 (plain CloudFormation template, deployed through GitHub OIDC); 2026-12-22 by D-136 (Session Manager, no SSH)** · Related decisions: D-004, D-007, D-013, D-029, D-035, D-043, D-045, D-069 to D-074
+Status: **Approved** (2026-12-19) · **Amended 2026-12-19 by D-080 (per-user data keys) and D-081 (budget per user); 2026-12-20 by D-110 (credits first, 1-year plan at go-live); 2026-12-21 by D-126 (new-experience account in us-east-2, owner and Claude access, $30 budget alert) and D-127 (no 1-year discount in this account type; decide at go-live, Free plan ends Jun 20, 2027), D-129 (plain CloudFormation template, deployed through GitHub OIDC); 2026-12-22 by D-136 (Session Manager, no SSH) and D-137 (DuckDNS instead of deSEC)** · Related decisions: D-004, D-007, D-013, D-029, D-035, D-043, D-045, D-069 to D-074
 
 ## 1. Purpose
 C0 covers where and how everything runs:
@@ -37,7 +37,7 @@ Both use the **same images** and the same `docker compose` file. Both are ARM64:
 | `firefly` | Firefly III for C8 (D-065), in its own database inside the same Postgres |
 
 ## 5. Network
-- **Web address (D-074):** a **free deSEC subdomain** (e.g. `myfinance.dedyn.io`), at **$0**. **Caddy** handles HTTPS (free Let's Encrypt certificates, renewed automatically) and routes traffic to the app's webhooks, ntfy and Firefly III.
+- **Web address (D-074, D-137):** a **free DuckDNS subdomain** (e.g. `myfinance.duckdns.org`), at **$0**. deSEC was the first choice but stopped new dedyn.io sign-ups. **Caddy** handles HTTPS (free Let's Encrypt certificates, renewed automatically) and routes traffic to the app's webhooks, ntfy and Firefly III.
 - **Later upgrade:** our own domain on **AWS Route 53** (about $1.70/month). Switching means updating Caddy, the WhatsApp webhook and the voice-service webhook.
 - **Risk:** the free subdomain service comes with no guarantees. An outage would affect incoming messages, such as button presses and trade replies, but not outgoing alerts.
 - **AWS firewall (security group):** open only for HTTPS (443, plus 80 for the redirect and certificate checks). **No SSH**: the owner connects through AWS Session Manager with their AWS login and MFA (D-136).
@@ -101,7 +101,7 @@ Both use the **same images** and the same `docker compose` file. Both are ARM64:
 | Containers on the Mac | Colima | MIT |
 | Containers on the server | Docker Engine, Docker Compose | Apache 2.0 |
 | HTTPS gateway | Caddy | Apache 2.0 |
-| Web address | deSEC free subdomain (dedyn.io) | Free non-profit service, open-source software |
+| Web address | DuckDNS free subdomain (duckdns.org), D-137 | Free hosted service |
 | Job queue and schedules | Procrastinate | MIT |
 | App-level encryption | Python `cryptography` | Apache 2.0 / BSD |
 | Backups | restic | BSD |
