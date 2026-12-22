@@ -154,6 +154,17 @@ Resources:
                 Effect: Allow
                 Action: cloudformation:ValidateTemplate
                 Resource: "*"  # ValidateTemplate has no resource-level permissions
+              # CloudFormation checks AWS-specific parameter types (AMI, VPC, AZ) with the
+              # caller's credentials when creating a change set. Read-only; these Describe
+              # actions have no resource-level permissions.
+              - Sid: ValidateParameterTypes
+                Effect: Allow
+                Action:
+                  - ec2:DescribeImages
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeAvailabilityZones
+                Resource: "*"
               - Sid: HandWorkToCloudFormation
                 Effect: Allow
                 Action: iam:PassRole
@@ -220,15 +231,23 @@ Resources:
                   - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*
                   - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
                   - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/* # rebuild from a snapshot
-              # Tags may be written only when they label the resource Project=finance
-              # (CloudFormation tags some resources right after creating them).
-              - Sid: TagOnlyAsFinance
+              # New tags may be written only as part of creating a resource, and only as
+              # Project=finance. Without the CreateAction condition this role could tag ANY
+              # existing EC2 resource as finance and then modify or terminate it.
+              - Sid: TagOnlyAsFinanceOnCreate
                 Effect: Allow
                 Action: ec2:CreateTags
                 Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:*/*
                 Condition:
                   StringEquals:
                     aws:RequestTag/Project: finance
+                    ec2:CreateAction:
+                      - RunInstances
+                      - CreateVolume
+                      - CreateLaunchTemplate
+                      - CreateSecurityGroup
+                      - AllocateAddress
+                      - CreateSnapshot
               - Sid: RetagFinanceResources
                 Effect: Allow
                 Action:
@@ -250,6 +269,7 @@ Resources:
                   - ec2:DeleteVolume
                   - ec2:DetachVolume
                   - ec2:ModifyInstanceAttribute
+                  - ec2:ModifyInstanceCreditSpecification
                   - ec2:ModifyInstanceMetadataOptions
                   - ec2:ModifyLaunchTemplate
                   - ec2:ModifyVolume

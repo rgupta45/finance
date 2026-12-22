@@ -75,6 +75,11 @@ aws cloudformation deploy --stack-name finance --template-file deploy/aws/stack.
   --role-arn "$EXEC_ROLE" --capabilities CAPABILITY_NAMED_IAM --tags Project=finance \
   --parameter-overrides ImageId="$AMI_ID" VpcId="$VPC_ID" AvailabilityZone=us-east-2a
 aws cloudformation update-termination-protection --stack-name finance --enable-termination-protection
+# Only once the stack is CREATE_COMPLETE: protect the instance itself from termination.
+# (Not set in the template, so a failed first boot can still roll back cleanly.)
+INSTANCE=$(aws cloudformation describe-stacks --stack-name finance \
+  --query "Stacks[0].Outputs[?OutputKey=='InstanceId'].OutputValue" --output text)
+aws ec2 modify-instance-attribute --instance-id "$INSTANCE" --disable-api-termination
 aws cloudformation describe-stacks --stack-name finance --query 'Stacks[0].Outputs' --output table
 ```
 

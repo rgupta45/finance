@@ -27,7 +27,7 @@ Parameters:
       aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
       An explicit id (rather than the SSM path) means a stack update never replaces the
       server just because AWS published a newer image. Security updates are applied in
-      place by dnf-automatic. Changing this replaces the server: use the runbook's
+      place by dnf-automatic (releasever=latest). Changing this replaces the server: use the runbook's
       rebuild procedure instead of a plain update.
   InstanceType:
     Type: String
@@ -161,7 +161,8 @@ Resources:
       IamInstanceProfile: !Ref InstanceProfileName
       PropagateTagsToVolumeOnCreation: true # the root volume is tagged Project=finance at launch
       SecurityGroupIds: [!GetAtt WebSecurityGroup.GroupId]
-      DisableApiTermination: true
+      # No DisableApiTermination here: it would stop CloudFormation from cleaning up a failed
+      # first boot (ROLLBACK_FAILED). The runbook turns it on once the stack is created.
       CreditSpecification: { CPUCredits: !Ref CpuCredits }
       LaunchTemplate:
         LaunchTemplateId: !Ref LaunchTemplate
@@ -196,7 +197,10 @@ Resources:
           }
           trap signal EXIT
 
-          # 1. Packages and automatic security updates.
+          # 1. Packages and automatic security updates. Amazon Linux 2023 locks dnf to the
+          #    release of the AMI it booted from, so without this line neither this upgrade nor
+          #    dnf-automatic would ever see newer security fixes.
+          echo latest > /etc/dnf/vars/releasever
           dnf -y upgrade --security
           dnf -y install docker git dnf-automatic xfsprogs
           sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \

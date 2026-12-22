@@ -63,12 +63,23 @@ jobs:
             *) echo "stack is $status; fix that before changing it"; exit 1 ;;
           esac
           echo "type=$type" >> "$GITHUB_OUTPUT"
+          params=("ParameterKey=ImageId,ParameterValue=$IMAGE_ID")
+          if [[ "$type" == CREATE ]]; then
+            params+=("ParameterKey=VpcId,ParameterValue=$VPC_ID"
+                     "ParameterKey=AvailabilityZone,ParameterValue=$AZ")
+          else
+            # On UPDATE, keep every other parameter's current value. Re-sending defaults could
+            # silently reset settings, and a changed DataSnapshotId or AvailabilityZone would
+            # REPLACE the data volume with an empty one. Only ImageId changes on purpose.
+            while read -r key; do
+              [[ -n "$key" && "$key" != ImageId ]] && params+=("ParameterKey=$key,UsePreviousValue=true")
+            done < <(aws cloudformation describe-stacks --stack-name "$STACK" \
+                       --query 'Stacks[0].Parameters[].ParameterKey' --output text | tr '\t' '\n')
+          fi
           aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" \
             --change-set-type "$type" --template-body file://deploy/aws/stack.yaml \
             --role-arn "$EXEC_ROLE" --capabilities CAPABILITY_NAMED_IAM --tags Key=Project,Value=finance \
-            --parameters "ParameterKey=ImageId,ParameterValue=$IMAGE_ID" \
-              "ParameterKey=VpcId,ParameterValue=$VPC_ID" \
-              "ParameterKey=AvailabilityZone,ParameterValue=$AZ" >/dev/null
+            --parameters "${params[@]}" >/dev/null
           if aws cloudformation wait change-set-create-complete --stack-name "$STACK" --change-set-name "$CHANGE_SET"; then
             echo "changes=true" >> "$GITHUB_OUTPUT"
           else
