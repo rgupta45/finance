@@ -28,6 +28,10 @@ class AppConfig(BaseSettings):
     master_kek: SecretStr | None = None
     blind_index_key: SecretStr | None = None
     db_pool_size: int = 5
+    # Claude API (D-115). Optional until milestone 1a.2; never logged.
+    anthropic_api_key: SecretStr | None = None
+    llm_timeout_s: float = 20.0  # LLD 10.1
+    llm_max_retries: int = 2
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_json: bool = True
 

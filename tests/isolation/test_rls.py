@@ -30,8 +30,14 @@ SHARED_SCHEMAS = {
 }
 # Tables outside shared schemas that need no RLS, and why. app_rw must have no access.
 EXEMPT = {"ops.alembic_version": "migration bookkeeping"}
-# Tables whose rows are partly shared by design (installation and company settings).
-PARTLY_SHARED = {"ops.setting", "ops.setting_change"}
+# Tables whose rows are partly shared by design, and the filter selecting the private rows:
+# installation/company settings, and installation-wide costs (user_id NULL) in the budget.
+PARTLY_SHARED = {
+    "ops.setting": "scope = 'user'",
+    "ops.setting_change": "scope = 'user'",
+    "ops.budget_cap": "user_id IS NOT NULL",
+    "ops.budget_ledger": "user_id IS NOT NULL",
+}
 
 
 async def _private_tables(admin_db: AsyncEngine) -> list[tuple[str, bool, bool]]:
@@ -92,7 +98,7 @@ async def test_user_a_cannot_read_user_b_rows_sql(rw: AsyncEngine, admin_db: Asy
         for table, _, _ in await _private_tables(admin_db):
             if table in EXEMPT:
                 continue
-            where = " WHERE scope = 'user'" if table in PARTLY_SHARED else ""
+            where = f" WHERE {PARTLY_SHARED[table]}" if table in PARTLY_SHARED else ""
             visible = await s.execute(text(f"SELECT * FROM {table}{where}"))
             foreign = [r for r in visible.mappings() if a not in r.values()]
             assert not foreign, f"{table}: user A sees rows that aren't theirs"

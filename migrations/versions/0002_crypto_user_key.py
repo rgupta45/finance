@@ -43,7 +43,7 @@ def upgrade() -> None:
         # Shared view (D-080): a viewer needs the owner's key to read what was shared.
         # Allowed only in shared_view mode, only while the owner has an unrevoked grant
         # to this viewer; the data tables themselves still limit rows to the granted scope.
-        f"CREATE POLICY shared_read ON crypto.user_key FOR SELECT USING ("  # noqa: S608 - constants only
+        f"CREATE POLICY shared_read ON crypto.user_key FOR SELECT USING ("
         f"{CURRENT_MODE} = 'shared_view' AND EXISTS ("
         "SELECT 1 FROM auth.share_grant g "
         f"WHERE g.owner_id = user_key.user_id AND g.viewer_id = {ME} "

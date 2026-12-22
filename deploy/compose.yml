@@ -80,6 +80,39 @@ services:
     cap_drop: [ALL]
     networks: [internal]
 
+  # Runs queued jobs (LLD 2.1-2.2). One worker for all queues for now; it splits into
+  # worker-fast and worker-slow (and a scheduler) once slow and periodic jobs exist.
+  worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: finance-api:dev
+    command: ["python", "-m", "finance.jobs.worker", "--concurrency", "8"]
+    restart: unless-stopped
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      DATABASE_URL: postgresql://app_rw:${APP_RW_PASSWORD}@postgres:5432/finance
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Workers decrypt per-user data (C5, C6), so they need the same keys as the API.
+      MASTER_KEK: ${MASTER_KEK:-}
+      BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "procrastinate", "--app=finance.core.queue.app", "healthchecks"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    mem_limit: 300m
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [internal]
+
 volumes:
   pgdata:
 
