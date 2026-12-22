@@ -1,6 +1,6 @@
 # C6: Alerting and messaging
 
-Status: **Approved** (2026-12-16) · **Amended 2026-12-19 by D-079 (per-user routing; registered users' numbers replace owner-only) and D-081 (per-user budget caps); 2026-12-20 by D-111 (no groups) and D-112 (voice number bought at go-live)** · Related decisions: D-012, D-017, D-034, D-041, D-043, D-046, D-055, D-058, D-059 to D-064
+Status: **Approved** (2026-12-16) · **Amended 2026-12-19 by D-079 (per-user routing; registered users' numbers replace owner-only) and D-081 (per-user budget caps); 2026-12-20 by D-111 (no groups) and D-112 (voice number bought at go-live); 2026-12-21 by D-132 (earnings: P2, P1 on a big miss plus a guidance cut, day-before heads-up in the digest)** · Related decisions: D-012, D-017, D-034, D-041, D-043, D-046, D-055, D-058, D-059 to D-064
 
 ## 1. Purpose
 C6 decides **how urgently, through which channel, and how often** the owner is told about something. It delivers messages and handles everything the owner sends back.
@@ -75,6 +75,7 @@ If the numbers in Claude's text don't match the code's figures, the message fall
 
 ## 9. Scheduled messages (D-064)
 - **Morning digest email,** before pre-market opens: P3 items, overnight developments, today's earnings dates for holdings, and the status of positions over caps.
+- **Earnings heads-up (D-132):** on the day before a held company reports, the digest shows the date, the consensus, the historical worst earnings-day drop and the possible position loss. Earnings results on held stocks are **P2**, and **P1** on a large miss plus a guidance cut or a P1 price shock.
 - **Weekly performance email** (D-055), with a detailed monthly report.
 
 ## 10. Technology choices
