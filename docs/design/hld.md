@@ -292,7 +292,7 @@ The full endpoint contracts are in [lld.md §8](lld.md).
 | **Outgoing negotiation email** | Hard blocks on SSNs, full account or card numbers, and dates of birth. Per-message user approval. The approved text is stored as a hash (D-103, D-104). |
 | **PII minimization** | Only the last 4 card digits are stored. Statement files are deleted after reconciliation. Logs redact tokens, phone numbers, emails and account details. |
 | **Limitation (accepted)** | The server must decrypt data to produce alerts 24/7, so full control of the server implies access. The protection applies inside the app and against stolen disks or backups (D-080). |
-| **Infrastructure** | MFA on the AWS account; no day-to-day root use; SSH keys only; security group allows 80/443 plus SSH from the owner's IP only; automatic OS security updates; non-root containers (D-073). |
+| **Infrastructure** | MFA on the AWS account; no day-to-day root use; **no SSH**: shell access through Session Manager with the AWS login and MFA (D-136); security group allows 80/443 only; IMDSv2 only; automatic OS security updates; encrypted disks; non-root containers (D-073). |
 
 ---
 

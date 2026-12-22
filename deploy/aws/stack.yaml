@@ -1,0 +1,306 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  finance server (D-069, D-126, D-129, D-136): one EC2 t4g.medium in the default VPC,
+  firewall open for HTTPS only, no SSH (access through Session Manager), encrypted
+  disks with data on a separate volume, an Elastic IP, and an instance role limited by
+  the bootstrap stack's permissions boundary.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Server }
+        Parameters: [ImageId, InstanceType, CpuCredits, AvailabilityZone, VpcId]
+      - Label: { default: Disks }
+        Parameters: [RootVolumeGiB, DataVolumeGiB]
+      - Label: { default: From the bootstrap stack }
+        Parameters: [InstanceBoundaryArn, EcrRepositoryName]
+      - Label: { default: Code }
+        Parameters: [RepoUrl, RepoRef]
+
+Parameters:
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      Amazon Linux 2023 arm64 AMI id. Look it up with
+      aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+      An explicit id (rather than the SSM path) means a stack update never replaces the
+      server just because AWS published a newer image. Security updates are applied in
+      place by dnf-automatic.
+  InstanceType:
+    Type: String
+    Default: t4g.medium
+    AllowedValues: [t4g.small, t4g.medium, t4g.large]
+    Description: t4g.medium is the sized choice (LLD 2.1, about 3.2 GB of 4 GB used).
+  CpuCredits:
+    Type: String
+    Default: standard
+    AllowedValues: [standard, unlimited]
+    Description: >-
+      standard never bills extra CPU; unlimited avoids throttling under sustained load
+      but can add charges. Our load is light, so standard keeps the bill predictable.
+  AvailabilityZone:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Default: us-east-2a
+    Description: The server and its data volume must be in the same zone.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The account's default VPC (no NAT gateway needed, see D-136 notes).
+  RootVolumeGiB:
+    Type: Number
+    Default: 10
+    MinValue: 8
+    MaxValue: 50
+    Description: Operating system only. Docker and all data live on the data volume.
+  DataVolumeGiB:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    MaxValue: 200
+    Description: Docker images and volumes (Postgres), mounted at /srv/finance.
+  InstanceBoundaryArn:
+    Type: String
+    AllowedPattern: "^arn:aws[a-z-]*:iam::[0-9]{12}:policy/finance-server-boundary$"
+    Description: Output InstanceBoundaryArn of the bootstrap stack.
+  EcrRepositoryName:
+    Type: String
+    Default: finance-api
+    AllowedPattern: "^[a-z0-9][a-z0-9._/-]*$"
+  RepoUrl:
+    Type: String
+    Default: https://github.com/rgupta45/finance.git
+    AllowedPattern: "^https://.+\\.git$"
+    Description: Public repository cloned to /opt/finance for the deploy scripts.
+  RepoRef:
+    Type: String
+    Default: main
+    AllowedPattern: "^[A-Za-z0-9._/-]+$"
+
+Resources:
+  # ---- identity ---------------------------------------------------------------------
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: finance-server-instance
+      PermissionsBoundary: !Ref InstanceBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: read-secrets-and-pull-images
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOnlyItsOwnSecrets
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod/*
+              - Sid: DecryptOnlyThroughParameterStore
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+              - Sid: EcrLogin
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*" # this action can't be scoped to a resource
+              - Sid: PullFromOneRepository
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !Sub arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepositoryName}
+      Tags:
+        - { Key: Project, Value: finance }
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: finance-server-instance
+      Roles: [!Ref InstanceRole]
+
+  # ---- network ----------------------------------------------------------------------
+  # HTTPS (443) and HTTP (80, which Caddy redirects to HTTPS and uses for certificate
+  # checks). No SSH: the owner connects through Session Manager (D-136).
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: finance-web
+      GroupDescription: finance server - HTTP and HTTPS only, no SSH
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIpv6: "::/0", Description: HTTPS IPv6 }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: HTTP to HTTPS redirect }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIpv6: "::/0", Description: HTTP to HTTPS redirect IPv6 }
+      Tags:
+        - { Key: Name, Value: finance-web }
+        - { Key: Project, Value: finance }
+
+  # ---- disks --------------------------------------------------------------------------
+  # Data lives on its own encrypted volume, so the server can be rebuilt (new image, new
+  # instance type) without touching Postgres. Removing the stack takes a final snapshot.
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      AvailabilityZone: !Ref AvailabilityZone
+      Size: !Ref DataVolumeGiB
+      VolumeType: gp3
+      Encrypted: true
+      Tags:
+        - { Key: Name, Value: finance-data }
+        - { Key: Project, Value: finance }
+
+  # ---- server -------------------------------------------------------------------------
+  # IMDSv2 only, hop limit 1: the host can read its role credentials, containers on the
+  # Docker bridge network can't. Secrets are fetched by a host script, never by a container.
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: finance-server
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+          InstanceMetadataTags: disabled
+      TagSpecifications:
+        - ResourceType: launch-template
+          Tags:
+            - { Key: Project, Value: finance }
+
+  Server:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      AvailabilityZone: !Ref AvailabilityZone
+      IamInstanceProfile: !Ref InstanceProfile
+      SecurityGroupIds: [!GetAtt WebSecurityGroup.GroupId]
+      DisableApiTermination: true
+      CreditSpecification: { CPUCredits: !Ref CpuCredits }
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: !Ref RootVolumeGiB
+            Encrypted: true
+            DeleteOnTermination: true
+      Volumes:
+        - Device: /dev/sdf
+          VolumeId: !Ref DataVolume
+      Tags:
+        - { Key: Name, Value: finance }
+        - { Key: Project, Value: finance }
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # First-boot setup. Logs: /var/log/finance-bootstrap.log
+          set -euo pipefail
+          exec > >(tee -a /var/log/finance-bootstrap.log) 2>&1
+          echo "finance bootstrap starting $(date -u +%FT%TZ)"
+
+          # 1. Packages and automatic security updates.
+          dnf -y upgrade --security
+          dnf -y install docker git dnf-automatic xfsprogs
+          sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
+                 -e 's/^apply_updates *=.*/apply_updates = yes/' /etc/dnf/automatic.conf
+          systemctl enable --now dnf-automatic.timer
+
+          # 2. Docker Compose plugin (not packaged for AL2023): pinned version, checksum verified.
+          compose_version=v5.8.1
+          compose_sha256=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
+          mkdir -p /usr/local/lib/docker/cli-plugins
+          curl -fsSL -o /tmp/docker-compose \
+            "https://github.com/docker/compose/releases/download/${!compose_version}/docker-compose-linux-aarch64"
+          echo "${!compose_sha256}  /tmp/docker-compose" | sha256sum -c -
+          install -m 0755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+
+          # 3. Data volume: wait for it, format it only if it's blank, mount at /srv/finance.
+          vol_id="${DataVolume}"
+          dev="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${!vol_id/-/}"
+          for _ in $(seq 1 60); do [ -e "$dev" ] && break; sleep 5; done
+          [ -e "$dev" ] || { echo "data volume ${!vol_id} never appeared"; exit 1; }
+          blkid "$dev" >/dev/null || mkfs.xfs -L finance-data "$dev"
+          mkdir -p /srv/finance
+          uuid=$(blkid -s UUID -o value "$dev")
+          grep -q "$uuid" /etc/fstab || echo "UUID=$uuid /srv/finance xfs defaults,nofail 0 2" >> /etc/fstab
+          mount -a
+
+          # 4. Docker keeps images and volumes on the data volume; logs rotate (LLD 3.8).
+          mkdir -p /etc/docker /srv/finance/docker
+          cat > /etc/docker/daemon.json <<'JSON'
+          {"data-root": "/srv/finance/docker",
+           "log-driver": "json-file",
+           "log-opts": {"max-size": "50m", "max-file": "10"},
+           "live-restore": true}
+          JSON
+          systemctl enable --now docker
+
+          # 5. Code and config locations. The server-side scripts come from the repo.
+          install -d -m 0750 /etc/finance
+          echo "${AWS::Region}" > /etc/finance/region
+          echo "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${EcrRepositoryName}" > /etc/finance/image_repo
+          [ -d /opt/finance/.git ] || git clone --depth 1 --branch "${RepoRef}" "${RepoUrl}" /opt/finance
+          if [ -x /opt/finance/deploy/scripts/server-bootstrap.sh ]; then
+            /opt/finance/deploy/scripts/server-bootstrap.sh
+          else
+            echo "server-bootstrap.sh not found yet; run it after the first deploy"
+          fi
+          echo "finance bootstrap finished $(date -u +%FT%TZ)"
+
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Server
+      Tags:
+        - { Key: Name, Value: finance }
+        - { Key: Project, Value: finance }
+
+  # Recover the server onto healthy hardware if AWS's system status check fails.
+  RecoveryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: finance-server-recover
+      AlarmDescription: Recover the finance server when the system status check fails.
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_System
+      Dimensions:
+        - { Name: InstanceId, Value: !Ref Server }
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 2
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions:
+        - !Sub arn:${AWS::Partition}:automate:${AWS::Region}:ec2:recover
+
+Outputs:
+  InstanceId:
+    Description: For `aws ssm start-session --target <id>`.
+    Value: !Ref Server
+  PublicIp:
+    Description: Point the deSEC name at this address.
+    Value: !Ref ElasticIp
+  EcrRepositoryUri:
+    Value: !Sub ${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${EcrRepositoryName}
+  DataVolumeId:
+    Value: !Ref DataVolume

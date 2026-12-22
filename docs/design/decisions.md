@@ -1211,3 +1211,16 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
 - **Reason:** PostgreSQL 18 and AGE 1.8.0 were the newest stable releases when the build started. Starting on them avoids a major upgrade in the first year. AGE publishes an image built for this exact pair, so the two versions stay pinned together, as C2 risk R1 requires. Python 3.13 is the newest version all our libraries support.
 - **Checked:** the image ran a Cypher create-and-return query; `/health` reports both versions; the integration test asserts them.
 - **Upgrades:** pinned versions change only through a PR that passes the integration tests.
+
+### D-136: Server access through AWS Systems Manager Session Manager; no SSH (amends D-073)
+- **Date:** 2026-12-22 · **Status:** Accepted · **Component:** C0
+- **Decision:**
+  - **Port 22 is closed** in the security group, and the server has **no SSH key pair**. The firewall opens only 443 (HTTPS) and 80 (redirect to HTTPS, and certificate checks).
+  - The owner reaches a shell with `aws ssm start-session`, which uses their AWS login with multi-factor authentication. Nothing listens on the network for it: the SSM agent on the server connects out to AWS.
+  - Deploys use SSM Run Command the same way (D-129), so CI never needs a network path to the server either.
+  - **Network:** the account's default VPC with a public IP and the strict firewall above. No private subnet or NAT gateway, which would cost about $32/month and adds nothing for one server.
+- **Reason:**
+  - The SSH door was the most-probed part of the design, and the owner's home IP changes, which would mean editing the firewall.
+  - Session Manager costs nothing, ties access to the AWS login, MFA and IAM, and was confirmed allowed in this account (D-126).
+- **Two-way door:** opening SSH again is a security-group rule and a key pair.
+- **Also confirmed:** the web address stays a free deSEC subdomain (D-074), chosen by the owner at sign-up and passed to the server as the `domain` setting.

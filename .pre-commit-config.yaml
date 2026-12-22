@@ -4,6 +4,7 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-yaml
+        exclude: ^deploy/aws/  # CloudFormation tags (!Ref, !Sub); cfn-lint checks these
       - id: check-toml
       - id: end-of-file-fixer
         exclude: ^migrations/sql/  # vendored third-party SQL stays byte-for-byte
@@ -26,3 +27,12 @@ repos:
     rev: v8.30.1
     hooks:
       - id: gitleaks
+
+  # CloudFormation templates (D-129). Runs the cfn-lint version pinned in uv.lock.
+  - repo: local
+    hooks:
+      - id: cfn-lint
+        name: cfn-lint (CloudFormation)
+        entry: uv run --frozen cfn-lint
+        language: system
+        files: ^deploy/aws/.*\.ya?ml$

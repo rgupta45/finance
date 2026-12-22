@@ -1,0 +1,98 @@
+name: Deploy app
+
+# Builds the arm64 image, pushes it to ECR, and asks the server to switch to it.
+# Inert until the owner sets the repository variable DEPLOY_ENABLED=true (after the AWS
+# stacks exist). Runs automatically after CI passes on main only if AUTO_DEPLOY=true;
+# otherwise the owner starts it from the Actions tab (C0 section 11: the owner decides when).
+# Only CI runs from a push to this repository's main branch count: a fork's pull request
+# from a branch that happens to be called "main" must never reach the deploy step.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables; not secrets):
+#   DEPLOY_ENABLED, AUTO_DEPLOY, AWS_REGION, AWS_APP_DEPLOY_ROLE_ARN
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for AWS; no AWS keys are stored in GitHub
+
+concurrency:
+  group: deploy-app
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, push, deploy
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (vars.AUTO_DEPLOY == 'true' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04-arm # native arm64, same as the t4g server
+    timeout-minutes: 30
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      # Deploy exactly the commit CI tested, or the dispatched commit.
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: Check the commit id
+        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "bad commit id"; exit 1; }'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+          persist-credentials: false
+
+      - name: AWS credentials (OIDC, main branch only)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.AWS_APP_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: finance-app-deploy
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push finance-api:<sha>
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ steps.ecr.outputs.registry }}/finance-api:${{ env.SHA }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run deploy.sh on the server (SSM Run Command)
+        run: |
+          set -euo pipefail
+          instance=$(aws ec2 describe-instances \
+            --filters Name=tag:Project,Values=finance Name=tag:Name,Values=finance \
+                      Name=instance-state-name,Values=running \
+            --query 'Reservations[].Instances[].InstanceId' --output text)
+          [ "$(wc -w <<<"$instance")" -eq 1 ] || { echo "expected one running finance server, got: '$instance'"; exit 1; }
+          command_id=$(aws ssm send-command \
+            --instance-ids "$instance" \
+            --document-name AWS-RunShellScript \
+            --comment "deploy ${SHA:0:12}" \
+            --timeout-seconds 600 \
+            --parameters "commands=[\"/opt/finance/deploy/scripts/deploy.sh ${SHA}\"]" \
+            --query Command.CommandId --output text)
+          echo "SSM command $command_id on $instance"
+          if ! aws ssm wait command-executed --command-id "$command_id" --instance-id "$instance"; then
+            echo "deploy failed; server output:"
+          fi
+          aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance" \
+            --query '{status: Status, stdout: StandardOutputContent, stderr: StandardErrorContent}' --output yaml
+          status=$(aws ssm get-command-invocation --command-id "$command_id" --instance-id "$instance" \
+            --query Status --output text)
+          [ "$status" = "Success" ]
