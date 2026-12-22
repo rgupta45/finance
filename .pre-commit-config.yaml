@@ -4,6 +4,7 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-yaml
+        args: [--unsafe]  # syntax only: compose files use custom tags like !reset
         exclude: ^deploy/aws/  # CloudFormation tags (!Ref, !Sub); cfn-lint checks these
       - id: check-toml
       - id: end-of-file-fixer
@@ -36,3 +37,10 @@ repos:
         entry: uv run --frozen cfn-lint
         language: system
         files: ^deploy/aws/.*\.ya?ml$
+
+  # Lints the server scripts in deploy/scripts (bash).
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.12.0.1
+    hooks:
+      - id: shellcheck
+        args: [--external-sources, --shell=bash]

@@ -51,7 +51,7 @@ extend-exclude = [".claude", "docs"]
 select = ["E", "F", "I", "UP", "B", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S608"]  # asserts; SQL with test-generated table names
+"tests/**" = ["S101", "S603", "S607", "S608"]  # asserts; fixed subprocess commands; test SQL
 "migrations/**" = ["S608"]  # DDL composed only from constants in the migration
 
 [tool.mypy]

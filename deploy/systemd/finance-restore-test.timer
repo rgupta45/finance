@@ -1,0 +1,9 @@
+[Unit]
+Description=Finance: restore test on the 2nd of each month at 04:00 New York time
+
+[Timer]
+OnCalendar=*-*-02 04:00:00 America/New_York
+Persistent=true
+
+[Install]
+WantedBy=timers.target

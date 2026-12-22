@@ -1,0 +1,125 @@
+# Server operations runbook
+
+For the production server (EC2 `t4g.medium`, us-east-2). There is **no SSH**: you reach the
+server with **AWS Session Manager** through your AWS login (D-136). Everything below runs as
+root on the server unless it says otherwise.
+
+| Path | What |
+|---|---|
+| `/opt/finance` | Git checkout at the deployed commit (compose files, scripts) |
+| `/run/finance/app.env` | Secrets from Parameter Store, root-only, on tmpfs (gone after reboot; reloaded at boot) |
+| `/var/lib/finance/deployed_sha` | The commit that is live |
+| `/var/lib/finance/restic-cache` | restic cache (no secrets) |
+
+All scripts live in `/opt/finance/deploy/scripts/`.
+
+## Open a shell on the server
+
+On your Mac (needs the Session Manager plugin: `brew install --cask session-manager-plugin`):
+
+```bash
+aws ssm start-session --profile finance-owner --target <instance-id>
+sudo -i
+```
+
+The instance id is an output of the CloudFormation stack.
+
+## Deploy
+
+Normally GitHub Actions does this after CI passes: it pushes `finance-api:<full sha>` to ECR
+and runs `deploy.sh <sha>` through SSM Run Command. By hand:
+
+```bash
+/opt/finance/deploy/scripts/deploy.sh <git-sha>
+```
+
+It checks out the commit, refreshes secrets, pulls the image, runs `compose up --wait`
+(migrations first), and checks `/health` through Caddy on the machine. If that fails, it
+rolls back to the previous commit by itself and exits non-zero.
+
+## Roll back
+
+```bash
+cat /var/lib/finance/deployed_sha          # what's live now
+git -C /opt/finance log --oneline -10      # pick an earlier commit
+/opt/finance/deploy/scripts/deploy.sh <earlier-sha>
+```
+
+Migrations are expand/contract (LLD §1), so an older image runs against a newer schema.
+Never run `alembic downgrade` in production without a fresh backup.
+
+## Look at logs and status
+
+```bash
+cd /opt/finance
+C="docker compose --env-file /run/finance/app.env -f deploy/compose.yml -f deploy/compose.prod.yml"
+$C ps
+$C logs --since 1h api worker
+journalctl -u finance-backup.service --since yesterday
+systemctl list-timers 'finance-*'
+```
+
+App logs are JSON with secrets redacted. Caddy logs drop query strings and mask client IPs.
+
+## Rotate a secret
+
+1. On your Mac, put the new value with the put-secret script (hidden input; see the 0.3a
+   template README). Claude never sees it.
+2. On the server: `deploy/scripts/fetch-secrets.sh`, then redeploy the live commit:
+   `deploy/scripts/deploy.sh "$(cat /var/lib/finance/deployed_sha)"`.
+3. Database passwords also need the role updated:
+   `$C exec -T postgres sh -c 'psql -U finance -d finance -v migrate_pw="$APP_MIGRATE_PASSWORD" -v rw_pw="$APP_RW_PASSWORD" -f /docker-entrypoint-initdb.d/roles.psql'`
+   (the postgres container must be recreated first so it sees the new values: `$C up -d postgres`).
+4. **Never rotate `master_kek` this way.** Changing it makes every encrypted value
+   unreadable. Master-key rotation needs a re-wrap job that isn't built yet.
+
+## Backups
+
+- Nightly at 02:30 New York time (`finance-backup.timer`): `pg_dump` + a row-count manifest,
+  encrypted by restic, stored in Cloudflare R2. Keeps 14 daily, 8 weekly, 12 monthly.
+  `restic check` on Sundays.
+- Monthly restore test on the 2nd (`finance-restore-test.timer`).
+- Both report to healthchecks.io. A missed or failed backup emails you.
+- Run either by hand: `systemctl start finance-backup.service` and
+  `journalctl -u finance-backup.service -f`.
+
+## Disaster recovery: rebuild on a fresh server
+
+Use this if the server or its disk is lost. You need: the AWS login, the secrets still in
+Parameter Store (they survive the instance), and the R2 bucket.
+
+1. Recreate the stack from the CloudFormation template (0.3a). UserData installs Docker,
+   clones the repo and runs `server-bootstrap.sh`, which installs the timers, updates DNS
+   and deploys the commit at `main`'s head.
+2. Open a shell (above). Stop the app but keep Postgres up:
+   ```bash
+   cd /opt/finance && $C stop api worker caddy
+   ```
+3. Restore the latest backup over the fresh, empty database:
+   ```bash
+   . deploy/scripts/lib.sh && load_env
+   export RESTIC_REPOSITORY="s3:$R2_BUCKET_URL" RESTIC_PASSWORD
+   . deploy/scripts/restic.sh
+   restic_ snapshots                                  # pick one, or use 'latest'
+   $C exec -T postgres dropdb -U finance --force finance
+   $C exec -T postgres createdb -U finance -T template0 finance
+   restic_ dump latest /backup/finance.dump | $C exec -T postgres pg_restore -U finance -d finance --exit-on-error
+   ```
+4. Re-apply roles and grants (idempotent), then start everything:
+   ```bash
+   $C exec -T postgres sh -c 'psql -U finance -d finance -v migrate_pw="$APP_MIGRATE_PASSWORD" -v rw_pw="$APP_RW_PASSWORD" -f /docker-entrypoint-initdb.d/roles.psql'
+   deploy/scripts/deploy.sh "$(git rev-parse HEAD)"
+   ```
+5. Check the row counts against the backup's manifest:
+   ```bash
+   restic_ dump latest /backup/row_counts.tsv > /tmp/expected.tsv
+   $C exec -T postgres psql -X -At -U finance -d finance -f - < deploy/scripts/row_counts.sql | diff /tmp/expected.tsv -
+   ```
+
+Encrypted data is readable again only if `master_kek` in Parameter Store is the same one
+the data was encrypted with. **Keep a copy of it in Bitwarden.**
+
+## Restore drills
+
+The monthly timer proves backups restore. Before any Postgres or AGE version upgrade
+(D-073), also run `restore_test.sh` by hand against the latest backup first.

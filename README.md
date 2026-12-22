@@ -37,3 +37,10 @@ sees only their own rows. Migrations run as `app_migrate`. The `finance` superus
 (database access), `quant` (pure maths), then the components (`ingest`, `signals`, `risk`,
 `alerts`, ...), and the entry points `api` and `jobs`. A unit test enforces which packages
 may import which.
+
+## Production
+
+The server runs the same images with `deploy/compose.prod.yml` on top (Caddy for HTTPS, no
+other open ports). Deploys, backups (restic to Cloudflare R2), restore tests and heartbeats
+are scripts in `deploy/scripts/` driven by systemd timers in `deploy/systemd/`. See the
+[server operations runbook](docs/runbooks/server-ops.md).

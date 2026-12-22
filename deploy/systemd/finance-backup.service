@@ -1,0 +1,14 @@
+[Unit]
+Description=Finance: nightly backup to Cloudflare R2 (restic)
+After=docker.service finance-secrets.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/opt/finance/deploy/scripts/fetch-secrets.sh --if-missing
+ExecStart=/opt/finance/deploy/scripts/backup.sh
+TimeoutStartSec=2h
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
+IOSchedulingClass=idle

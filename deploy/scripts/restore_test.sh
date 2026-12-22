@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Monthly restore test (LLD 10.5): restore the latest backup into a throwaway Postgres
+# container with no network, and check that the schema version exists and every table's
+# row count matches the manifest taken at backup time. Failures ping the backup check's
+# /fail on healthchecks.io (or HEALTHCHECKS_RESTORE_URL if set), so they raise an alert.
+set -euo pipefail
+here=$(dirname "$0")
+# shellcheck source=deploy/scripts/lib.sh
+. "$here/lib.sh"
+# Reuse restic_ and the repository settings from backup.sh without running a backup.
+load_env
+: "${RESTIC_PASSWORD:?restic_password missing}"
+if [[ -z "${RESTIC_REPOSITORY:-}" ]]; then
+	: "${R2_BUCKET_URL:?r2_bucket_url missing}"
+	RESTIC_REPOSITORY="s3:$R2_BUCKET_URL"
+fi
+export RESTIC_PASSWORD RESTIC_REPOSITORY
+# shellcheck source=deploy/scripts/restic.sh
+. "$here/restic.sh"
+
+HC=${HEALTHCHECKS_RESTORE_URL:-${HEALTHCHECKS_BACKUP_URL:-}}
+name=finance-restore-test-$$
+work=$(mktemp -d "${TMPDIR:-/tmp}/restore.XXXXXX")
+step=start
+on_exit() {
+	local rc=$?
+	docker rm -f "$name" >/dev/null 2>&1 || true
+	rm -rf "$work"
+	if ((rc != 0)); then
+		log "restore test FAILED during: $step"
+		hc_ping "$HC" fail "restore test failed during: $step"
+	fi
+}
+trap on_exit EXIT
+
+step=image
+pg_image=${FINANCE_PG_IMAGE:-$(docker inspect --format '{{.Config.Image}}' "$(dc ps -q postgres)")}
+
+step=start-postgres
+docker run -d --rm --name "$name" --network none \
+	-e POSTGRES_PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -d '/+=')" \
+	-e POSTGRES_DB=finance "$pg_image" >/dev/null
+for _ in $(seq 1 60); do
+	docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres -d finance && break
+	sleep 1
+done
+docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres -d finance
+
+step=restore
+# Restore into an empty database made from template0: the image's own init may already
+# have created extensions (AGE) in the default database, which would clash with the dump.
+docker exec "$name" dropdb -U postgres finance
+docker exec "$name" createdb -U postgres -T template0 finance
+restic_ dump latest /backup/finance.dump |
+	docker exec -i "$name" pg_restore -U postgres -d finance --no-owner --no-acl --exit-on-error
+restic_ dump latest /backup/row_counts.tsv >"$work/expected.tsv"
+
+step=verify
+version=$(docker exec "$name" psql -X -At -U postgres -d finance -c 'SELECT version_num FROM ops.alembic_version')
+[[ -n "$version" ]] || { step="verify (no schema version)"; exit 1; }
+docker exec -i "$name" psql -X -At -v ON_ERROR_STOP=1 -U postgres -d finance -f - \
+	<"$here/row_counts.sql" >"$work/actual.tsv"
+if ! diff -u "$work/expected.tsv" "$work/actual.tsv" >&2; then
+	step="verify (row counts differ)"
+	exit 1
+fi
+tables=$(wc -l <"$work/actual.tsv" | tr -d ' ')
+step=finished
+log "restore test passed: schema $version, $tables tables, row counts match"

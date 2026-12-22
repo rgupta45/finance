@@ -1,0 +1,13 @@
+[Unit]
+Description=Finance: monthly restore test of the latest backup
+After=docker.service finance-secrets.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/opt/finance/deploy/scripts/fetch-secrets.sh --if-missing
+ExecStart=/opt/finance/deploy/scripts/restore_test.sh
+TimeoutStartSec=1h
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
