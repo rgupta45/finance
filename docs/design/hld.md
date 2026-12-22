@@ -6,7 +6,7 @@
 | **Status** | Approved (design closed 2026-12-20, D-107) |
 | **Last updated** | 2026-12-20 |
 | **Reviewers** | Project owner |
-| **Detailed design** | Component docs [C0](C0-platform.md) to [C10](C10-relationship-graph.md), [decisions.md](decisions.md) (D-001 to D-125), [lld.md](lld.md) |
+| **Detailed design** | Component docs [C0](C0-platform.md) to [C10](C10-relationship-graph.md), [decisions.md](decisions.md) (D-001 to D-128), [lld.md](lld.md) |
 
 > This document summarizes the approved component designs into one architecture view. Where they disagree, the component docs and decision log win. Decision IDs (D-xxx) point into [decisions.md](decisions.md).
 
@@ -405,7 +405,7 @@ The full endpoint contracts are in [lld.md §8](lld.md).
 | Q7 | Can the WhatsApp Cloud API post to groups? | C6 group alerts |
 | Q9 | X filtered stream on pay-per-use, and the real read cap | C1, C10 X list size |
 | Q10 | StockTwits API access for new sign-ups | C1 (phase 2) |
-| Q11 | Do Alpaca news and Reddit API terms allow personal use? | C1 adapters |
+| Q11 | Do Alpaca news and Reddit API terms allow personal use? | Answered: Alpaca yes; Reddit dropped (D-128) |
 | Q12 | Claude prices and actual story volume | C3 budget |
 | Q14 | Voice-service and phone-number prices | C6 P1 calls |
 | Q15 | AWS prices, plan type, credits | C0 |

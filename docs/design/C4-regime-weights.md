@@ -73,7 +73,7 @@ Weights and phases are **shared** across users (D-079). Per-user backtests, such
 - **Owner approval:** each month the dashboard shows a "proposed weight changes" list with the evidence. The owner approves or rejects each change, and only approved changes go live. Weight history is never overwritten.
 - **Severe events bypass the weights (D-088).** A severity 4–5 event always produces an alert and a recommendation review, whatever its learned weight. Examples: scandal, fraud, CEO exit or death, trading halt, or financials that can't be relied on. Weights can fine-tune these events but never silence them.
 - **Graph link strengths (D-090).** C4 also measures, by the same event-study method, how related companies actually moved after events (for each link type: customer, supplier, partner, investor, competitor). It proposes monthly strengths for each link type, under the same guardrails and with owner approval. Today's graph and the approved strengths are applied instantly when news arrives (C3 propagation). The graph's own updates belong to C10.
-- **Social signals (X, Reddit, StockTwits) stay at weight 0** until about 6–12 months of our own collected data exists, because no affordable history is available.
+- **Social signals (X, Bluesky, StockTwits) stay at weight 0** until about 6–12 months of our own collected data exists, because no affordable history is available.
 
 ### 5.3 Backtest engine (D-086)
 - **We build our own lightweight engine** on DuckDB and Parquet (C2) with pandas or polars. It reuses the same C5 rule code that runs live, so backtests and live behaviour can't drift apart.

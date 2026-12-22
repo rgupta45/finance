@@ -1,6 +1,6 @@
 # C1: Data ingestion
 
-Status: **Approved** (2026-12-16) · Amended 2026-12-16 by D-042 (trading halts), D-044 (X cap $15, which supersedes D-036) and D-058 (on-demand backfill, ETF holdings) · **Amended 2026-12-20 by D-108 (stream 30 stocks, poll the rest every minute) and D-109 (X: about 20 accounts within $15) and D-121 (edgartools as the SEC client)** · Related decisions: D-004, D-009, D-014, D-022, D-027, D-031 to D-035, D-042 to D-044
+Status: **Approved** (2026-12-16) · Amended 2026-12-16 by D-042 (trading halts), D-044 (X cap $15, which supersedes D-036) and D-058 (on-demand backfill, ETF holdings) · **Amended 2026-12-20 by D-108 (stream 30 stocks, poll the rest every minute) and D-109 (X: about 20 accounts within $15) and D-121 (edgartools as the SEC client); 2026-12-21 by D-128 (Reddit dropped)** · Related decisions: D-004, D-009, D-014, D-022, D-027, D-031 to D-035, D-042 to D-044
 
 ## 1. Purpose
 C1 brings every external data source into the platform. It turns each source's data into one standard event shape, removes duplicates, and publishes the result to the event queue and the C2 store. It also watches its own sources, so a broken feed never goes unnoticed.
@@ -26,7 +26,7 @@ C1 does **not** score, interpret or alert on content. That is C3 and C6. The onl
 | Mode | Used for | Notes |
 |---|---|---|
 | **Live stream** | Alpaca news, Alpaca 1-min prices, Bluesky, X filtered stream (if available, Q9) | Long-lived connection. Reconnects automatically with backoff |
-| **Polling** | EDGAR latest filings (1 min), press-release feeds and Finnhub (1–2 min), Reddit, GDELT (15 min) | Interval set per source, within rate limits |
+| **Polling** | EDGAR latest filings (1 min), press-release feeds and Finnhub (1–2 min), Bluesky, GDELT (15 min) | Interval set per source, within rate limits |
 | **Nightly batch** | Daily prices, EDGAR XBRL fundamentals, 13F, FRED, SEC ticker list, OpenFIGI, NSE/BSE end-of-day files | Runs off-hours. Writes point-in-time rows (D-021) |
 
 There is one **adapter per source**, and every adapter follows the same interface: connect or fetch, normalize, deduplicate, publish. Adding a source means writing one new adapter.
@@ -45,7 +45,7 @@ There is one **adapter per source**, and every adapter follows the same interfac
 | ETF holdings | EDGAR N-PORT (D-058) | Batch, and on demand | Quarterly |
 | **On-demand backfill** | For a ticker the owner asks about: recent daily prices, Alpaca news history, recent EDGAR filings (D-058) | On request | ~1 min |
 | Social | **X/Twitter**: 40–60 curated accounts (holdings' official and executive accounts, top journalists, regulators), $15/month cap, extra reading when a holding has an event. Broad cashtag monitoring is a setting, off for now (D-044) | Poll 1–2 min, or stream if available (Q9) | Seconds to minutes |
-| Social | Reddit, Bluesky | Poll / stream | Minutes |
+| Social | Bluesky (Reddit dropped, D-128) | Poll / stream | Minutes |
 | Global news | GDELT | Poll 15 min | 15 min |
 | Macro | FRED | Batch | Daily |
 | Identifiers | SEC ticker list, OpenFIGI | Batch | Daily |
@@ -94,7 +94,7 @@ There is one **adapter per source**, and every adapter follows the same interfac
 
 ## 8. Secrets and identity (D-035)
 - The SEC requires a contact email on every request. The system uses a **dedicated project email address**, never the owner's personal one.
-- That address, and all API keys (Alpaca, X, Finnhub, Reddit), live in secret configuration on the VM. They are never in the git repository. Secret handling itself is designed in C0.
+- That address, and all API keys (Alpaca, X, Finnhub, FRED, OpenFIGI, Bluesky), live in secret configuration on the VM. They are never in the git repository. Secret handling itself is designed in C0.
 
 ## 9. Technology choices
 | Need | Choice | License | Why |
@@ -115,7 +115,7 @@ Licenses are re-checked when dependencies are added.
 | R6 | A source changes its format or terms without warning | One adapter per source, the silent-source alarm, and per-adapter tests built from saved sample data | C1 |
 | Q9 | Is X's live filtered stream available on pay-per-use, and what is the real read cap? | Check in the X Developer Console | C1 |
 | Q10 | Is StockTwits API access open to new sign-ups? | Check before phase 2 | C1 |
-| Q11 | Do the terms of the Alpaca free news feed and the Reddit API allow personal, non-commercial use like ours? | Read the terms before building those adapters | C1 |
+| Q11 | Do the terms of the Alpaca free news feed and the Reddit API allow personal, non-commercial use like ours? | Answered: Alpaca yes (D-108); Reddit no, dropped (D-128) | C1 |
 
 ## 11. Decisions made
 D-031 to D-036. See [decisions.md](decisions.md).

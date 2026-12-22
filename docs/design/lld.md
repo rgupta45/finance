@@ -52,7 +52,7 @@ finance/                         # repo root (existing python-starter layout)
 │   │   ├── health.py            # heartbeats, lag, first-reporter stats
 │   │   ├── watchlist.py         # auto watch list → price subscriptions
 │   │   └── adapters/            # alpaca_news.py, alpaca_bars.py, edgar_latest.py (edgartools, D-121), halts.py,
-│   │                            # press_rss.py, finnhub.py, x_curated.py, reddit.py,
+│   │                            # press_rss.py, finnhub.py, x_curated.py,
 │   │                            # bluesky.py, gdelt.py, fred.py, edgar_xbrl.py, openfigi.py, ...
 │   ├── quant/                   # shared maths, pure functions on arrays (D-116 to D-119)
 │   │   ├── volatility.py        # robust baseline (median/MAD), EWMA; GARCH(1,1) plug-in via `arch`
@@ -1155,7 +1155,7 @@ Full LLD sections are written before each of these is built.
 | Item | Effect |
 |---|---|
 | Q9 (X stream availability) | `x_curated` adapter mode: stream or poll |
-| Q11 (Alpaca and Reddit terms) | Whether those adapters ship in phase 1 |
+| Q11 (Alpaca and Reddit terms) | Answered: Alpaca ships (D-108); no Reddit adapter (D-128) |
 | Q7 (WhatsApp groups) | Whether `whatsapp.py` needs group recipients |
 | Q14 (voice provider) | Concrete `VoiceChannel` implementation and webhook signature scheme |
 | Q12 (Claude prices and volume) | `est_usd` constants in `BudgetGuard` callers; Opus usage threshold |
