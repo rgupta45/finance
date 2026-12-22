@@ -292,7 +292,7 @@ The full endpoint contracts are in [lld.md §8](lld.md).
 | **Outgoing negotiation email** | Hard blocks on SSNs, full account or card numbers, and dates of birth. Per-message user approval. The approved text is stored as a hash (D-103, D-104). |
 | **PII minimization** | Only the last 4 card digits are stored. Statement files are deleted after reconciliation. Logs redact tokens, phone numbers, emails and account details. |
 | **Limitation (accepted)** | The server must decrypt data to produce alerts 24/7, so full control of the server implies access. The protection applies inside the app and against stolen disks or backups (D-080). |
-| **Infrastructure** | MFA on the AWS account; no day-to-day root use; SSH keys only; security group allows 80/443 plus SSH from the owner's IP only; automatic OS security updates; non-root containers (D-073). |
+| **Infrastructure** | MFA on the AWS account; no day-to-day root use; **no SSH**: shell access through Session Manager with the AWS login and MFA (D-136); security group allows 80/443 only; IMDSv2 only; automatic OS security updates; encrypted disks; non-root containers (D-073). |
 
 ---
 
@@ -307,7 +307,7 @@ The full endpoint contracts are in [lld.md §8](lld.md).
 | WhatsApp failure or cap | Fewer channels | ntfy and email fallback; P1 also gets a voice call (D-063) |
 | P1 not acknowledged in 10 min | User may not know | Re-notify through ntfy, a second call, and an "unacknowledged" email (D-062) |
 | Whole server down | No alerts | healthchecks.io notices the missing heartbeat and emails and pushes the owner; restart or restore from R2 (D-073) |
-| deSEC (web address) outage | Incoming webhooks and dashboard unreachable | Outgoing alerts unaffected; move to Route 53 if needed (D-074) |
+| DuckDNS (web address) outage | Incoming webhooks and dashboard unreachable | Outgoing alerts unaffected; move to Route 53 if needed (D-074) |
 | Duplicate events or payloads | Double alerts | SHA-256 + MinHash clusters; idempotent inserts on `(source, source_item_id)`; one alert per story cluster |
 | Wrong company match | Wrong alert | Confidence threshold; "unconfirmed match" label; review queue; corrections become aliases (D-041) |
 | SimpleFIN token expired | Spending data stale | Mark the connection as needing re-authentication; fall back to statements; System alert after 3 days (D-097) |
@@ -353,7 +353,7 @@ The full endpoint contracts are in [lld.md §8](lld.md).
 | Mapping XBRL tags to concepts | Built-in aliases; AI proposals only for unmapped tags, approved by the admin, then applied by code (D-134) | AI reading every filing's numbers | Code is exact and free per filing; AI is used only where labels need interpreting, and each mapping becomes a tested rule |
 | Quant methods | Our own code for robust volatility, Kalman beta and gap sizing, based on published methods | Copying notebook code from Financial-Models-Numerical-Methods | That repo is AGPL-3.0; copying would put the app under AGPL while our licence is still open (D-122) |
 | Alerts by phone | Hosted voice API | WhatsApp calls | Business-initiated WhatsApp calls are reportedly blocked for US numbers (D-062) |
-| Domain | Free deSEC subdomain + Caddy | Route 53 now | $0 now, and an easy switch later (D-074) |
+| Domain | Free DuckDNS subdomain + Caddy (D-137) | Route 53 now | $0 now, and an easy switch later (D-074) |
 
 ---
 

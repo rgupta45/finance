@@ -1,0 +1,425 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  finance bootstrap (deployed once by the owner): GitHub OIDC trust, the image
+  repository, the server's own role, and the narrowly scoped roles GitHub Actions uses
+  to deploy the app and the server stack (D-129). No long-lived AWS keys exist anywhere.
+
+Parameters:
+  GitHubRepo:
+    Type: String
+    Default: rgupta45/finance
+    AllowedPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    Description: owner/name of the only repository allowed to assume the deploy roles.
+  ServerStackName:
+    Type: String
+    Default: finance
+    AllowedPattern: "^[a-z][a-z0-9-]*$"
+    Description: Name of the server stack (stack.yaml) that the infra role may update.
+  CreateOidcProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Set to false if this account already has the token.actions.githubusercontent.com
+      provider (an account can have only one).
+
+Conditions:
+  MakeOidcProvider: !Equals [!Ref CreateOidcProvider, "true"]
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeOidcProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+      Tags:
+        - { Key: Project, Value: finance }
+
+  # ---- container images --------------------------------------------------------------
+  ApiRepository:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: finance-api
+      ImageTagMutability: IMMUTABLE # a git SHA always means the same image
+      ImageScanningConfiguration: { ScanOnPush: true }
+      EncryptionConfiguration: { EncryptionType: AES256 }
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules": [{"rulePriority": 1, "description": "keep the last 20 images",
+            "selection": {"tagStatus": "any", "countType": "imageCountMoreThan", "countNumber": 20},
+            "action": {"type": "expire"}}]}
+      Tags:
+        - { Key: Project, Value: finance }
+
+  # ---- app deploys: push an image, then ask the server to run deploy.sh ----------------
+  # Trusted only for workflows running on the main branch of the one repository.
+  AppDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: finance-github-app-deploy
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+        - PolicyName: push-image-and-run-deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: EcrLogin
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"  # GetAuthorizationToken has no resource-level permissions
+              - Sid: PushToOneRepository
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:CompleteLayerUpload
+                  - ecr:DescribeImages
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:PutImage
+                  - ecr:UploadLayerPart
+                Resource: !GetAtt ApiRepository.Arn
+              - Sid: RunOnlyTheShellDocument
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+              - Sid: OnlyOnTheFinanceServer
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/Project: finance
+              - Sid: FollowTheCommand
+                Effect: Allow
+                Action:
+                  - ssm:GetCommandInvocation
+                  - ssm:ListCommandInvocations
+                  - ec2:DescribeInstances
+                Resource: "*"  # these read-only calls have no resource-level permissions
+      Tags:
+        - { Key: Project, Value: finance }
+
+  # ---- infrastructure deploys (D-129): change sets on the server stack only -------------
+  # This role can't create resources itself. It hands the work to CloudFormation, which
+  # acts as StackExecutionRole below.
+  InfraDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: finance-github-infra-deploy
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+        - PolicyName: change-sets-on-the-server-stack
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ChangeSetsOnOneStack
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:ListChangeSets
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ServerStackName}/*
+              - Sid: ValidateTemplates
+                Effect: Allow
+                Action: cloudformation:ValidateTemplate
+                Resource: "*"  # ValidateTemplate has no resource-level permissions
+              # CloudFormation checks AWS-specific parameter types (AMI, VPC, AZ) with the
+              # caller's credentials when creating a change set. Read-only; these Describe
+              # actions have no resource-level permissions.
+              - Sid: ValidateParameterTypes
+                Effect: Allow
+                Action:
+                  - ec2:DescribeImages
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeAvailabilityZones
+                Resource: "*"
+              - Sid: HandWorkToCloudFormation
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt StackExecutionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: cloudformation.amazonaws.com
+      Tags:
+        - { Key: Project, Value: finance }
+
+  # Permissions CloudFormation uses to build the server stack. It has no IAM create or
+  # update rights: the only role it touches is ServerRole, which it may pass to EC2.
+  StackExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: finance-cloudformation-exec
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: build-the-server-stack
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Read-only describe calls can't be scoped to a resource.
+              - Sid: Ec2Describe
+                Effect: Allow
+                Action: ec2:Describe*
+                Resource: "*"  # Describe calls have no resource-level permissions
+              # Launch: the new instance and its volumes must be tagged Project=finance at
+              # launch; the other resources RunInstances touches are only referenced.
+              - Sid: LaunchTaggedInstances
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/Project: finance
+              - Sid: LaunchReferences
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::image/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/*
+              - Sid: CreateStackResources
+                Effect: Allow
+                Action:
+                  - ec2:AllocateAddress
+                  - ec2:CreateLaunchTemplate
+                  - ec2:CreateSecurityGroup
+                  - ec2:CreateVolume
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/* # rebuild from a snapshot
+              # New tags may be written only as part of creating a resource, and only as
+              # Project=finance. Without the CreateAction condition this role could tag ANY
+              # existing EC2 resource as finance and then modify or terminate it.
+              - Sid: TagOnlyAsFinanceOnCreate
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:*/*
+                Condition:
+                  StringEquals:
+                    aws:RequestTag/Project: finance
+                    ec2:CreateAction:
+                      - RunInstances
+                      - CreateVolume
+                      - CreateLaunchTemplate
+                      - CreateSecurityGroup
+                      - AllocateAddress
+                      - CreateSnapshot
+              - Sid: RetagFinanceResources
+                Effect: Allow
+                Action:
+                  - ec2:CreateTags
+                  - ec2:DeleteTags
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:*/*
+                Condition:
+                  StringEquals:
+                    ec2:ResourceTag/Project: finance
+              # Changing or removing existing instances, volumes and launch templates is
+              # limited to ones tagged Project=finance.
+              - Sid: ChangeOnlyFinanceResources
+                Effect: Allow
+                Action:
+                  - ec2:AttachVolume
+                  - ec2:CreateLaunchTemplateVersion
+                  - ec2:CreateSnapshot
+                  - ec2:DeleteLaunchTemplate
+                  - ec2:DeleteVolume
+                  - ec2:DetachVolume
+                  - ec2:ModifyInstanceAttribute
+                  - ec2:ModifyInstanceCreditSpecification
+                  - ec2:ModifyInstanceMetadataOptions
+                  - ec2:ModifyLaunchTemplate
+                  - ec2:ModifyVolume
+                  - ec2:MonitorInstances
+                  - ec2:StartInstances
+                  - ec2:StopInstances
+                  - ec2:TerminateInstances
+                  - ec2:UnmonitorInstances
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:snapshot/*
+                Condition:
+                  StringEquals:
+                    ec2:ResourceTag/Project: finance
+              - Sid: SnapshotTargets
+                Effect: Allow
+                Action: ec2:CreateSnapshot
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::snapshot/*
+              # Firewall rules and the Elastic IP: scoped to their resource types. CloudFormation
+              # may tag these after creating them, so a tag condition could break the stack.
+              - Sid: FirewallRules
+                Effect: Allow
+                Action:
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:DeleteSecurityGroup
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:UpdateSecurityGroupRuleDescriptionsEgress
+                  - ec2:UpdateSecurityGroupRuleDescriptionsIngress
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group-rule/*
+              - Sid: ElasticIp
+                Effect: Allow
+                Action:
+                  - ec2:AssociateAddress
+                  - ec2:DisassociateAddress
+                  - ec2:ReleaseAddress
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
+              - Sid: LaunchTemplateData
+                Effect: Allow
+                Action: ec2:GetLaunchTemplateData
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+              - Sid: AlarmsForRecovery
+                Effect: Allow
+                Action:
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:TagResource
+                Resource: !Sub arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:finance-*
+              # Alarms that recover an instance use CloudWatch's service-linked role,
+              # which AWS creates on first use.
+              - Sid: AlarmServiceLinkedRole
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/events.amazonaws.com/*
+                Condition:
+                  StringEquals:
+                    iam:AWSServiceName: events.amazonaws.com
+              # The server's role lives in this (owner-deployed) stack, so CloudFormation
+              # never creates or edits IAM roles; it can only hand this one to the server.
+              - Sid: GiveTheServerItsRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt ServerRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: ec2.amazonaws.com
+      Tags:
+        - { Key: Project, Value: finance }
+
+  # ---- the server's own identity ------------------------------------------------------
+  # Defined here, not in stack.yaml, so a change to the server template can never change
+  # who may use this role (only EC2) or what it may do.
+  ServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: finance-server-instance
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore # Session Manager, Run Command
+      Policies:
+        - PolicyName: read-secrets-pull-images-signal
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOnlyItsOwnSecrets
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finance/prod/*
+              - Sid: DecryptOnlyThroughParameterStore
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: !Sub arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/*
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
+              - Sid: EcrLogin
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"  # GetAuthorizationToken has no resource-level permissions
+              - Sid: PullFromOneRepository
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource: !GetAtt ApiRepository.Arn
+              - Sid: SignalFirstBoot
+                Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${ServerStackName}/*
+      Tags:
+        - { Key: Project, Value: finance }
+
+  ServerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: finance-server-instance
+      Roles: [!Ref ServerRole]
+
+Outputs:
+  AppDeployRoleArn:
+    Description: Set as the GitHub repository variable AWS_APP_DEPLOY_ROLE_ARN.
+    Value: !GetAtt AppDeployRole.Arn
+  InfraDeployRoleArn:
+    Description: Set as the GitHub repository variable AWS_INFRA_DEPLOY_ROLE_ARN.
+    Value: !GetAtt InfraDeployRole.Arn
+  StackExecutionRoleArn:
+    Description: Pass as --role-arn when creating the server stack.
+    Value: !GetAtt StackExecutionRole.Arn
+  ServerInstanceProfileName:
+    Description: Pass as the InstanceProfileName parameter of the server stack.
+    Value: !Ref ServerInstanceProfile
+  EcrRepositoryUri:
+    Value: !GetAtt ApiRepository.RepositoryUri

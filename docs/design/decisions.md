@@ -1066,6 +1066,7 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **Owner access:** Builder ID login with an authenticator app. The CLI uses `aws login`, which gives short-lived credentials. No long-lived access keys exist.
   - **Claude's access:** an IAM role, `claude-readonly`, with AWS `ReadOnlyAccess` plus an explicit deny on reading secret values (Parameter Store values, Secrets Manager values, KMS decrypt). Only the owner's login can assume it. Changes are made only with the owner's login and approval.
   - **A monthly cost budget of $30**, counted before credits, emails the project mailbox at 50%, 80% and 100% of actual spend, and when the month is forecast to go over $30.
+  - **Raised to $35 on 2026-12-22** (owner approved): the server stack costs about $31/month on demand (see `docs/runbooks/aws-setup.md`), so a $30 forecast alert would fire every month.
 - **Reason:** AWS assigns the region in this account type. The access setup keeps the AI assistant unable to change resources or see secrets.
 
 ### D-127: The 1-year discount is unavailable in this account type, and the Free plan ends Jun 20, 2027 (amends D-110)
@@ -1211,3 +1212,26 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
 - **Reason:** PostgreSQL 18 and AGE 1.8.0 were the newest stable releases when the build started. Starting on them avoids a major upgrade in the first year. AGE publishes an image built for this exact pair, so the two versions stay pinned together, as C2 risk R1 requires. Python 3.13 is the newest version all our libraries support.
 - **Checked:** the image ran a Cypher create-and-return query; `/health` reports both versions; the integration test asserts them.
 - **Upgrades:** pinned versions change only through a PR that passes the integration tests.
+
+### D-136: Server access through AWS Systems Manager Session Manager; no SSH (amends D-073)
+- **Date:** 2026-12-22 · **Status:** Accepted · **Component:** C0
+- **Decision:**
+  - **Port 22 is closed** in the security group, and the server has **no SSH key pair**. The firewall opens only 443 (HTTPS) and 80 (redirect to HTTPS, and certificate checks).
+  - The owner reaches a shell with `aws ssm start-session`, which uses their AWS login with multi-factor authentication. Nothing listens on the network for it: the SSM agent on the server connects out to AWS.
+  - Deploys use SSM Run Command the same way (D-129), so CI never needs a network path to the server either.
+  - **Network:** the account's default VPC with a public IP and the strict firewall above. No private subnet or NAT gateway, which would cost about $32/month and adds nothing for one server.
+  - **The server's IAM role lives in the bootstrap stack** that only the owner deploys, not in the server template (refines D-129). CloudFormation, when run from GitHub Actions, can't create or edit any IAM role; it can only hand this one to the server. So no change to the server template can widen what the server, or anyone else, may do with it.
+- **Reason:**
+  - The SSH door was the most-probed part of the design, and the owner's home IP changes, which would mean editing the firewall.
+  - Session Manager costs nothing, ties access to the AWS login, MFA and IAM, and was confirmed allowed in this account (D-126).
+- **Two-way door:** opening SSH again is a security-group rule and a key pair.
+
+### D-137: DNS: free DuckDNS subdomain (deSEC dedyn.io registrations suspended 2026-09-21) (amends D-074)
+- **Date:** 2026-12-22 · **Status:** Accepted · **Component:** C0
+- **Finding:** deSEC has suspended new dedyn.io registrations (since 2026-09-21), so the planned free deSEC subdomain isn't available.
+- **Decision:**
+  - The web address is a **free DuckDNS subdomain** (`<name>.duckdns.org`), registered by the owner with the project email.
+  - The name itself stays out of the repository. The server receives it as the `domain` secret, and the DuckDNS update token as `duckdns_token` (Parameter Store, D-071).
+  - HTTPS is unchanged: Caddy gets a free Let's Encrypt certificate for the subdomain over port 80 and serves everything over 443. DuckDNS only answers "which IP is this name"; it never sees the traffic.
+- **Risk:** DuckDNS is a free service run by volunteers, with no guarantees. An outage affects incoming webhooks and the dashboard, not outgoing alerts (same as the deSEC risk in C0).
+- **Two-way door:** moving to deSEC (if it reopens) or our own domain (D-074) means pointing the new name at the Elastic IP and changing the `domain` value.
