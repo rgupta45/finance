@@ -125,8 +125,8 @@ finance/                         # repo root (existing python-starter layout)
 | `postgres` | PostgreSQL 18 + AGE 1.8.0 (image pinned by digest, D-135) | 1,200 MB | `shared_buffers=384MB`, `max_connections=60`. Only on the internal network |
 | `api` | `uvicorn finance.api.app:create_app --workers 2` | 300 MB | Serves `/api/v1`, `/webhooks/*`, and the built PWA static files |
 | `stream` | `python -m finance.ingest.stream` | 250 MB | Long-lived sockets: Alpaca news, 1-min bars for up to 30 stocks (free-plan cap, D-108; the rest is polled every minute by `poll`), Bluesky. X is polled (D-109) |
-| `worker-fast` | `procrastinate worker -q fast,inbound,alert` | 300 MB | Concurrency 8. Latency-critical |
-| `worker-slow` | `procrastinate worker -q llm,poll,slow,batch` | 450 MB | Concurrency 4. LLM calls, polling, nightly jobs |
+| `worker-fast` | `python -m finance.jobs.worker --queues fast,inbound,alert` | 300 MB | Concurrency 8. Latency-critical. Until slow and periodic jobs exist, a single `worker` service runs all queues (0.2c) |
+| `worker-slow` | `python -m finance.jobs.worker --queues llm,poll,slow,batch` | 450 MB | Concurrency 4. LLM calls, polling, nightly jobs |
 | `scheduler` | `procrastinate worker -q none --periodic` | 120 MB | Periodic tasks only (one instance) |
 | `ntfy` | ntfy server | 64 MB | Behind Caddy |
 | `caddy` | Caddy | 64 MB | TLS, routing, security headers |
@@ -273,6 +273,12 @@ class BudgetGuard:
     async def settle(self, r: Reservation, actual_usd: Decimal, units: dict) -> None: ...
     async def release(self, r: Reservation) -> None: ...  # call failed, no charge
 ```
+- **As built (0.2c):**
+  - **Caps** come from the settings registry (`budget.total_monthly_usd`, `budget.per_user_monthly_usd`, `budget.service_monthly_usd`, `budget.warn_fraction`). A row in `ops.budget_cap`, which only the admin path can write, overrides a setting for one service and/or user.
+  - **Serialization:** one transaction-level advisory lock covers every reservation, instead of `FOR UPDATE` on cap rows. Calls are few per minute, so a single lock costs nothing, and the cap check plus the insert become atomic.
+  - **Other users' spend:** RLS hides other users' ledger rows. Totals come from `ops.budget_month_spend(month, service)`, a `SECURITY DEFINER` function that returns only sums, never rows: everyone's total, the service total, and the session user's own figures.
+  - **Shared costs** (`user_id` NULL, e.g. X polling for everyone) are visible to all users, but only unscoped system jobs may write them.
+  - **The 80% warning** is returned on the reservation and logged. C6 turns it into a System alert.
 - **Use:** `async with guard.charge(Service.CLAUDE, user_id, est) as r:` wraps every paid call.
 - **On `BudgetExceeded`,** callers take their documented fallback:
   - rules-only classification
@@ -723,11 +729,13 @@ CREATE TABLE ops.setting (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   UNIQUE NULLS NOT DISTINCT (scope, scope_id, key));   -- scope_id is NULL for installation scope
 CREATE TABLE ops.setting_change (id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(),
   actor_id UUID, scope TEXT, scope_id UUID, key TEXT, old_value JSONB, new_value JSONB);
-CREATE TABLE ops.budget_cap (service TEXT NOT NULL, user_id UUID, monthly_usd NUMERIC(10,2) NOT NULL,
-  PRIMARY KEY (service, user_id));                      -- service 'total' for overall caps
+CREATE TABLE ops.budget_cap (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  service TEXT NOT NULL, user_id UUID, monthly_usd NUMERIC(10,2) NOT NULL,
+  UNIQUE NULLS NOT DISTINCT (service, user_id));       -- service 'total' for overall caps
 CREATE TABLE ops.budget_ledger (id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now(),
   service TEXT NOT NULL, user_id UUID, month DATE NOT NULL, usd NUMERIC(10,4) NOT NULL,
-  units JSONB NOT NULL, status TEXT NOT NULL);           -- reserved | settled | released
+  units JSONB NOT NULL, status TEXT NOT NULL,            -- reserved | settled | released
+  est_usd NUMERIC(10,4) NOT NULL, settled_at TIMESTAMPTZ);
 CREATE INDEX ix_budget_month ON ops.budget_ledger (month, service, user_id);
 ```
 

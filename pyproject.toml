@@ -12,6 +12,8 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.36",
     "alembic>=1.14",
     "cryptography>=44",
+    "anthropic>=2.24,<3",
+    "procrastinate>=3.12,<3.13",  # schema vendored in migrations/sql; an upgrade needs a migration
 ]
 
 [dependency-groups]
@@ -49,6 +51,7 @@ select = ["E", "F", "I", "UP", "B", "S", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S608"]  # asserts; SQL with test-generated table names
+"migrations/**" = ["S608"]  # DDL composed only from constants in the migration
 
 [tool.mypy]
 python_version = "3.13"

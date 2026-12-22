@@ -30,3 +30,34 @@ class DecryptError(FinanceError):
 
     def __init__(self) -> None:
         super().__init__("decryption failed")
+
+
+class BudgetExceededError(FinanceError):
+    """A paid call would cross a monthly cap. Callers take their documented fallback."""
+
+    def __init__(self, cap: str, limit_usd: object, would_be_usd: object) -> None:
+        super().__init__(f"budget cap {cap!r} would be exceeded: {would_be_usd} > {limit_usd}")
+        self.cap = cap
+        self.limit_usd = limit_usd
+        self.would_be_usd = would_be_usd
+
+
+class PIIBlockedError(FinanceError):
+    """An outgoing LLM prompt contained personal or secret data; the call was not sent."""
+
+    def __init__(self, kinds: set[str]) -> None:
+        # Only the kinds are kept: the matched text itself must never reach logs.
+        super().__init__(f"prompt blocked, contains: {', '.join(sorted(kinds))}")
+        self.kinds = frozenset(kinds)
+
+
+class UnsafeContextError(FinanceError, ValueError):
+    """An AnonymizedContext value looked like an amount, a name or personal data."""
+
+
+class LLMError(FinanceError):
+    """The LLM call failed or returned nothing usable; callers use their fallback."""
+
+
+class LLMRefusedError(LLMError):
+    """The model declined the request (stop_reason == "refusal")."""

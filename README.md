@@ -14,7 +14,7 @@ Needs [uv](https://docs.astral.sh/uv/) and a Docker engine
 
     make setup                 # Python 3.13 deps + git hooks
     cp .env.example .env       # then fill in the three *_PASSWORD values
-    make up                    # Postgres 18 + Apache AGE, migrations, then the API
+    make up                    # Postgres 18 + Apache AGE, migrations, the API and a job worker
     curl localhost:8000/health
 
 `.env` is git-ignored. Never put real secrets in any tracked file: the repository is public.

@@ -2,7 +2,7 @@
 COMPOSE := docker compose --env-file .env -f deploy/compose.yml
 
 .PHONY: help setup lint fmt typecheck test test-integration check up down logs ps psql \
-        db-bootstrap migrate db-reset
+        db-bootstrap migrate db-reset worker
 
 help:            ## Show this list
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
@@ -54,6 +54,9 @@ psql:            ## Open psql in the database container
 db-bootstrap:    ## Create or update the app_migrate and app_rw roles (idempotent)
 	$(COMPOSE) exec -T postgres sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" \
 	  -v migrate_pw="$$APP_MIGRATE_PASSWORD" -v rw_pw="$$APP_RW_PASSWORD" -f /docker-entrypoint-initdb.d/roles.psql'
+
+worker:          ## Run a job worker on the host (all queues)
+	uv run --env-file .env python -m finance.jobs.worker
 
 migrate:         ## Apply database migrations from the host
 	uv run --env-file .env alembic upgrade head

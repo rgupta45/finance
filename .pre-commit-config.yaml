@@ -6,7 +6,9 @@ repos:
       - id: check-yaml
       - id: check-toml
       - id: end-of-file-fixer
+        exclude: ^migrations/sql/  # vendored third-party SQL stays byte-for-byte
       - id: trailing-whitespace
+        exclude: ^migrations/sql/
       - id: check-merge-conflict
       - id: check-added-large-files
         args: ["--maxkb=1024"]
