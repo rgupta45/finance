@@ -52,7 +52,7 @@ for n in postgres_password app_migrate_password app_rw_password master_kek blind
 done
 # Copied from Bitwarden / provider dashboards (you type or paste them):
 for n in domain duckdns_token r2_access_key_id r2_secret_access_key r2_bucket_url \
-         healthchecks_backup_url healthchecks_heartbeat_url \
+         healthchecks_backup_url healthchecks_heartbeat_url healthchecks_restore_url \
          alpaca_key alpaca_secret finnhub_key fred_key x_bearer bluesky_app_password; do
   deploy/scripts/put-secret.sh "$n"
 done
