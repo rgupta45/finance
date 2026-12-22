@@ -6,9 +6,11 @@
 #   AWS_PROFILE=finance-owner deploy/scripts/put-secret.sh --generate <name>   # random value
 #   add --overwrite to replace an existing value.
 #
-# The value is read with hidden input (or generated here), handed to the AWS CLI in a private
-# temp file (mode 0600, deleted on exit), and never printed, logged, or passed as a
-# command-line argument.
+# The value is read with hidden input (or generated here) and never printed, logged, or passed
+# as a command-line argument. It does touch disk briefly: the AWS CLI can only read
+# --cli-input-json from a real file (not a pipe), so the request is written to a 0600 file in a
+# private temp directory and deleted on exit. A hard kill or power cut in that moment could
+# leave it in $TMPDIR, which only your user can read and FileVault encrypts.
 set -euo pipefail
 
 REGION="${AWS_REGION:-us-east-2}"
