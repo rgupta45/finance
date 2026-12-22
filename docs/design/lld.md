@@ -6,7 +6,7 @@
 | **Author** | Project owner |
 | **Status** | Draft (follows the approved component designs; open for review before build) |
 | **Last updated** | 2026-12-20 |
-| **Tech stack** | Python 3.12, uv, FastAPI, Pydantic v2, SQLAlchemy 2.0 (async) + psycopg 3, Alembic, Procrastinate, PostgreSQL 16 + Apache AGE, DuckDB/Parquet, React + TypeScript + Vite, Docker Compose on ARM64 |
+| **Tech stack** | Python 3.13 (D-135), uv, FastAPI, Pydantic v2, SQLAlchemy 2.0 (async) + psycopg 3, Alembic, Procrastinate, PostgreSQL 18 + Apache AGE 1.8 (D-135), DuckDB/Parquet, React + TypeScript + Vite, Docker Compose on ARM64 |
 
 **Scope of this document:**
 - **Full detail** for the phase-1 fast path: **C0, C2, C1, C3, C5, C6, C7** (holdings and fast alerts).
@@ -122,7 +122,7 @@ finance/                         # repo root (existing python-starter layout)
 ### 2.1 Containers (one `deploy/compose.yml`)
 | Service | Command | Memory limit | Notes |
 |---|---|---|---|
-| `postgres` | PostgreSQL 16 + AGE (pinned image) | 1,200 MB | `shared_buffers=384MB`, `max_connections=60`. Only on the internal network |
+| `postgres` | PostgreSQL 18 + AGE 1.8.0 (image pinned by digest, D-135) | 1,200 MB | `shared_buffers=384MB`, `max_connections=60`. Only on the internal network |
 | `api` | `uvicorn finance.api.app:create_app --workers 2` | 300 MB | Serves `/api/v1`, `/webhooks/*`, and the built PWA static files |
 | `stream` | `python -m finance.ingest.stream` | 250 MB | Long-lived sockets: Alpaca news, 1-min bars for up to 30 stocks (free-plan cap, D-108; the rest is polled every minute by `poll`), Bluesky. X is polled (D-109) |
 | `worker-fast` | `procrastinate worker -q fast,inbound,alert` | 300 MB | Concurrency 8. Latency-critical |
@@ -1217,4 +1217,4 @@ Full LLD sections are written before each of these is built.
 | Q7 (WhatsApp groups) | Whether `whatsapp.py` needs group recipients |
 | Q14 (voice provider) | Concrete `VoiceChannel` implementation and webhook signature scheme |
 | Q12 (Claude prices and volume) | `est_usd` constants in `BudgetGuard` callers; Opus usage threshold |
-| Pinned versions | Exact PostgreSQL 16 + AGE image tags, and Firefly III image tags: fixed in `deploy/compose.yml` during phase 0 |
+| Pinned versions | PostgreSQL 18 + AGE 1.8.0 pinned by digest in `deploy/compose.yml` (D-135); Firefly III image tags fixed when C8 is built |

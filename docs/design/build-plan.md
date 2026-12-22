@@ -23,7 +23,7 @@ This plan turns the approved design into an ordered set of milestones. Each mile
 ### Phase 0: Foundations
 | Milestone | Scope | Done when | Accounts needed |
 |---|---|---|---|
-| **0.1 Repo and dev environment** | LLD module layout, uv/ruff/pytest, pre-commit, Docker Compose on the Mac (Postgres 16 + Apache AGE, workers, ntfy, Caddy), CI on GitHub Actions | `make test` passes in CI, and the full stack starts on the Mac with one command | None |
+| **0.1 Repo and dev environment** | LLD module layout, uv/ruff/pytest, pre-commit, Docker Compose on the Mac (Postgres 18 + Apache AGE 1.8, D-135; workers, ntfy, Caddy), CI on GitHub Actions | `make test` passes in CI, and the full stack starts on the Mac with one command | None |
 | **0.2 Core platform** | Settings registry, per-user envelope encryption, row-level security and user scoping, BudgetGuard, LLMGateway, logging with redaction, Procrastinate queues | Isolation tests (LLD tests 25–29) and crypto tests pass | None |
 | **0.3 AWS infrastructure** | CloudFormation stack (EC2 `t4g.medium`, firewall, Elastic IP, encrypted disk, instance role), helper script for entering secrets, Caddy + deSEC, restic → R2, healthchecks.io, deploy pipeline | HTTPS works on the server, the nightly backup runs, a restore test passes, and a deploy takes one command | deSEC, Cloudflare R2, healthchecks.io |
 
