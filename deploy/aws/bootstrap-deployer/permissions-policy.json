@@ -20,7 +20,12 @@
                 "iam:UntagRole",
                 "iam:ListRoleTags"
             ],
-            "Resource": "arn:aws:iam::*:role/finance-*"
+            "Resource": [
+                "arn:aws:iam::*:role/finance-github-app-deploy",
+                "arn:aws:iam::*:role/finance-github-infra-deploy",
+                "arn:aws:iam::*:role/finance-cloudformation-exec",
+                "arn:aws:iam::*:role/finance-server-instance"
+            ]
         },
         {
             "Sid": "AttachOnlySessionManagerPolicy",
@@ -29,7 +34,12 @@
                 "iam:AttachRolePolicy",
                 "iam:DetachRolePolicy"
             ],
-            "Resource": "arn:aws:iam::*:role/finance-*",
+            "Resource": [
+                "arn:aws:iam::*:role/finance-github-app-deploy",
+                "arn:aws:iam::*:role/finance-github-infra-deploy",
+                "arn:aws:iam::*:role/finance-cloudformation-exec",
+                "arn:aws:iam::*:role/finance-server-instance"
+            ],
             "Condition": {
                 "ArnEquals": {
                     "iam:PolicyARN": "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
@@ -48,7 +58,7 @@
                 "iam:TagInstanceProfile",
                 "iam:UntagInstanceProfile"
             ],
-            "Resource": "arn:aws:iam::*:instance-profile/finance-*"
+            "Resource": "arn:aws:iam::*:instance-profile/finance-server-instance"
         },
         {
             "Sid": "PutServerRoleInItsProfile",
