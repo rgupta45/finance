@@ -20,7 +20,7 @@ install -d -m 700 "$FINANCE_STATE_DIR"
 # Weekly OS security updates (D-073) via finance-os-update.timer; needs-restarting
 # (dnf-utils) reports when a reboot is needed for kernel updates.
 if command -v dnf >/dev/null; then
-	dnf install -y -q dnf-utils
+	dnf install -y -q dnf-utils amazon-ecr-credential-helper
 fi
 
 install -m 644 "$FINANCE_ROOT"/deploy/systemd/finance-*.service "$FINANCE_ROOT"/deploy/systemd/finance-*.timer \
