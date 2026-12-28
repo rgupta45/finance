@@ -42,12 +42,18 @@ If the account already has a GitHub OIDC provider, add
 
 Only `main` of one repository may assume the deploy roles. GitHub identifies it by its
 immutable OIDC subject, which includes numeric owner and repository ids (the template's
-default is this repository's). For a fork or a different repository, look up its prefix
-and pass `GitHubSubjectPrefix=<sub_claim_prefix>`:
+default is this repository's). For a fork or a different repository, make sure the
+immutable subject is on (it may be off by default), then look up the prefix and pass
+`GitHubSubjectPrefix=<sub_claim_prefix>`:
 
 ```bash
+gh api -X PUT repos/<owner>/<repo>/actions/oidc/customization/sub \
+  -F use_default=true -F use_immutable_subject=true
 gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
 ```
+
+Don't turn the immutable subject off later: GitHub's tokens would then carry
+`repo:<owner>/<repo>:...`, which neither deploy role accepts.
 
 ## 2. Secrets (before the server starts)
 
