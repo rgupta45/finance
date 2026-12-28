@@ -50,7 +50,9 @@ def _as_list(value: Any) -> list[Any]:
 
 def test_deployer_manages_exactly_the_template_roles() -> None:
     template_roles = {
-        r["Properties"]["RoleName"] for r in _template()["Resources"].values() if r["Type"] == "AWS::IAM::Role"
+        r["Properties"]["RoleName"]
+        for r in _template()["Resources"].values()
+        if r["Type"] == "AWS::IAM::Role"
     }
     policy = json.loads((DEPLOYER / "permissions-policy.json").read_text())
     for sid in ("ManageFinanceRoles", "AttachOnlySessionManagerPolicy"):
@@ -86,4 +88,8 @@ def test_no_template_role_can_pass_a_wildcard_of_roles() -> None:
                     for target in _as_list(statement["Resource"]):
                         # Only a reference to one role defined in this template is allowed.
                         assert isinstance(target, dict) and "GetAtt" in target, f"{name}: {target}"
-                        assert statement.get("Condition", {}).get("StringEquals", {}).get("iam:PassedToService"), name
+                        assert (
+                            statement.get("Condition", {})
+                            .get("StringEquals", {})
+                            .get("iam:PassedToService")
+                        ), name

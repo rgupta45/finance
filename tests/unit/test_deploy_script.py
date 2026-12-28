@@ -18,7 +18,9 @@ GOOD = "a" * 40  # the commit currently deployed
 NEW = "b" * 40  # a commit the shallow clone doesn't have yet
 REGISTRY = "123456789012.dkr.ecr.us-east-2.amazonaws.com"
 
-pytestmark = pytest.mark.skipif(shutil.which("flock") is None, reason="needs flock (brew install flock)")
+pytestmark = pytest.mark.skipif(
+    shutil.which("flock") is None, reason="needs flock (brew install flock)"
+)
 
 FAKE_GIT = r"""#!/usr/bin/env python3
 import os, sys
@@ -68,7 +70,8 @@ sys.exit(0)
 
 FAKE_AWS = r"""#!/usr/bin/env python3
 import os, sys
-open(os.path.join(os.environ["FAKE_STATE"], "calls.log"), "a").write("aws " + " ".join(sys.argv[1:]) + "\n")
+log = os.path.join(os.environ["FAKE_STATE"], "calls.log")
+open(log, "a").write("aws " + " ".join(sys.argv[1:]) + "\n")
 if sys.argv[1:3] == ["sts", "get-caller-identity"]:
     print("123456789012")
 elif sys.argv[1:3] == ["ecr", "get-login-password"]:
@@ -118,7 +121,9 @@ def env(tmp_path: Path) -> dict[str, str]:
 
 def run(env: dict[str, str], sha: str, **extra: str) -> subprocess.CompletedProcess[str]:
     script = Path(env["FINANCE_ROOT"]) / "deploy" / "scripts" / "deploy.sh"
-    return subprocess.run(["bash", str(script), sha], env={**env, **extra}, capture_output=True, text=True, timeout=60)
+    return subprocess.run(
+        ["bash", str(script), sha], env={**env, **extra}, capture_output=True, text=True, timeout=60
+    )
 
 
 def calls(env: dict[str, str]) -> list[str]:
@@ -148,7 +153,9 @@ def test_commit_not_on_origin_fails_clearly(env: dict[str, str]) -> None:
 def test_ecr_credentials_come_from_the_helper_not_a_stored_token(env: dict[str, str]) -> None:
     config = Path(env["DOCKER_CONFIG"]) / "config.json"
     config.parent.mkdir()
-    config.write_text(json.dumps({"auths": {REGISTRY: {"auth": "c3RvcmVkLXRva2Vu"}}}))  # an old docker login
+    config.write_text(
+        json.dumps({"auths": {REGISTRY: {"auth": "c3RvcmVkLXRva2Vu"}}})
+    )  # an old docker login
     result = run(env, NEW)
     assert result.returncode == 0, result.stderr
     assert json.loads(config.read_text()) == {"credHelpers": {REGISTRY: "ecr-login"}}
