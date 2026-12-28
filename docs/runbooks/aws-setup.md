@@ -187,7 +187,9 @@ off to preview the change set, then again with `execute` on.
 
 Security updates are applied in place, so this is rarely needed. Changing `ImageId` or the
 zone **replaces** the server, which a plain update can't do while the data volume is
-attached and termination protection is on. Instead, rebuild from a snapshot:
+attached and termination protection is on. Instead, rebuild from a snapshot. **First raise
+the $40 hard spend limit** in the billing settings (for example to $60) so the new server can
+launch, and set it back afterwards (D-139):
 
 ```bash
 # 1. Take a fresh backup (0.3b's backup script) and note the data volume id.
@@ -219,8 +221,15 @@ Prices from the AWS Price List API (`aws pricing get-products`), checked 2026-12
 | **Total** | | **about $31** |
 
 - This is **above the $20–24 in D-069/D-070**, which assumed the 1-year plan. That plan
-  is unavailable in this account type until go-live (D-127). The $100 credit covers about
-  three months.
+  is unavailable in this account type until go-live (D-127). The $120 credit covers the
+  build period (server mostly stopped, about $5–6/month) and about three months of 24/7.
+- **The account must be on the Paid plan** (D-139): the Free plan refuses `t4g.medium`
+  ("not eligible for Free Tier"). Upgrade by hand in the console's billing page, which keeps
+  the remaining credit. A **$40/month hard spend limit** pauses the project if it's reached.
+  Keep "pause idle resources" and "pause top cost drivers" off: they would stop the server.
+  Reaching the limit stops it too, so act on the 75% and 90% alerts. **Raise the limit before
+  a rebuild** (two servers run for a while, and new launches are blocked about 7 days before
+  the forecast reaches the limit), then set it back.
 - **The monthly budget alert (D-126) is $35** (raised from $30 on 2026-12-22), just above the
   ~$31 expected, so it only fires if something costs more than planned.
 - A final snapshot of the data volume is kept if the stack is deleted ($0.05/GB-month

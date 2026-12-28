@@ -1077,7 +1077,7 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - Switching to "advanced features" removes the restrictions but **can't be undone**.
 - **Decision:**
   - Keep running on demand with the credits during build and paper testing, as in D-110.
-  - **Before go-live, and no later than Jun 20, 2027:** move to the Paid plan, then choose one of these:
+  - **Before go-live, and no later than Jun 20, 2027:** move to the Paid plan (**done 2026-12-28, D-139**), then choose one of these:
     - stay on demand, at about $24.53/month for the server;
     - activate advanced features to buy the 1-year plan, at about $14–17/month.
   - Until then, do **not** activate advanced features.
@@ -1144,7 +1144,7 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
     - a restore test passed;
     - 4 weeks within budget;
     - owner sign-off.
-  - At go-live: the Paid plan and the discount decision (D-127), the voice number (D-112), a real WhatsApp number, and the $1,000 real test (D-056).
+  - At go-live: the discount decision (D-127; the Paid plan was done early, D-139), the voice number (D-112), a real WhatsApp number, and the $1,000 real test (D-056).
 - **Reason:** It measures whether the system adds value beyond what brokers already show (analyst consensus), and gates real money on measured evidence.
 
 ### D-132: Earnings signal in phase 1
@@ -1247,3 +1247,16 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - Every later change to the bootstrap stack is a change set applied with `--role-arn` to this role, so the owner reviews the effect before it happens.
 - **Why not the owner's credentials:** they don't work through CloudFormation with `aws login`. A dedicated, narrowly scoped role is also reusable for later bootstrap changes, as with the OIDC subject change on 2026-12-28.
 - **Two-way door:** if CloudFormation later accepts `aws login` credentials, the stack can be deployed without `--role-arn`, and the role deleted.
+
+### D-139: The account moved to the Paid plan early, with a $40 hard spend limit (amends D-127)
+- **Date:** 2026-12-28 · **Status:** Accepted · **Component:** C0
+- **Finding:** The first launch of the server stack failed: the Free plan allows only "free-tier eligible" instance types, and `t4g.medium` isn't one of them. The eligible arm64 types have 1–2 GB of memory, below the ~3.2 GB the server needs (LLD 2.1); the larger eligible types are x86 and cost about 2–2.5× as much.
+- **Decision:**
+  - The account moved to the **Paid plan** on 2026-12-28, instead of before go-live as D-127 planned. The owner upgraded it by hand in the console, so the remaining credit was kept: **$120.00** (not the $100 D-127 recorded). Charges come out of the credit first. **Plan on it lasting until Jun 20, 2027**, the date the console showed while on the Free plan. AWS's documentation says unused credits stay usable for up to 12 months from sign-up (about Dec 2027), but this account type isn't confirmed; check the console's Credits page before relying on the later date.
+  - **Hard spend limit of $40/month** for the Finance project: if spending reaches it, AWS pauses the project. This brings back the Free plan's "can't overspend" protection. It is set above the ~$31 expected for a 24/7 month and above the $35 budget alert (D-126), so the warnings fire first. We assume it counts usage before credits.
+  - **Reaching the limit stops the server**, the same non-backfillable gap the pause controls below are turned off to avoid. It is a last-resort guard against a runaway cost (a mistake or a compromise), not a routine control. When the 75% ($30) or 90% ($36) alert fires: find the cause in Cost Explorer, then fix it, or raise the limit if the spend is expected.
+  - **Before planned extra spend, raise the limit first.** A server rebuild runs two servers for a while, and "stop new resource launches" acts on the forecast about 7 days early, so it could block the new server partway through a stack update. Raise the limit (for example to $60) for the rebuild, then set it back.
+  - **Cost controls:** "stop new resource launches" is on: about 7 days before the limit, nothing new can be created, and everything running keeps running. "Pause idle resources" and "pause top cost drivers" are **off**: the quiet server could count as idle, and it is the top cost driver, so either would stop the 24/7 data collection that can't be backfilled.
+  - **Alerts:** AWS emails at 50%, 75% and 90% of the limit and when the month is forecast to go over, plus a text message at 90%. The $35 budget alerts from D-126 stay as they are.
+- **Unchanged from D-127:** "advanced features" (which can't be undone) stay off. On demand vs the 1-year plan is still decided at go-live.
+- **Two-way door:** the limit and the cost controls can be changed at any time in the billing settings. The Paid plan itself is a one-way step, but going back to the Free plan would only bring back its restrictions.
