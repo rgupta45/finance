@@ -42,14 +42,16 @@ jobs:
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ vars.AWS_INFRA_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_INFRA_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: finance-infra-deploy
+          # The repo is public, so its logs are too: hide the account id everywhere after this step.
+          mask-aws-account-id: true
 
       - name: Create the change set
         id: create
         env:
-          EXEC_ROLE: ${{ vars.AWS_CFN_EXEC_ROLE_ARN }}
+          EXEC_ROLE: ${{ secrets.AWS_CFN_EXEC_ROLE_ARN }}
           IMAGE_ID: ${{ vars.STACK_IMAGE_ID }}
           VPC_ID: ${{ vars.STACK_VPC_ID }}
           AZ: ${{ vars.STACK_AVAILABILITY_ZONE }}

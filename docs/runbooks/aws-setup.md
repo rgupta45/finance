@@ -95,13 +95,17 @@ On duckdns.org, set your subdomain's IP to the stack's `PublicIp` output (the El
 which doesn't change). The 0.3b scripts can keep it updated with `duckdns_token`. Caddy then
 gets a free Let's Encrypt certificate over port 80, so the site is served over HTTPS.
 
-## 5. GitHub repository variables (not secrets)
+## 5. GitHub repository settings
+
+The repo is public, so its workflow logs are too. GitHub prints each step's inputs, so the
+three role ARNs (which contain the account id) are stored as **secrets**, shown as `***` in
+logs. They grant nothing by themselves. Everything else is a plain variable.
 
 ```bash
+gh secret set AWS_APP_DEPLOY_ROLE_ARN --body "<AppDeployRoleArn output>"
+gh secret set AWS_INFRA_DEPLOY_ROLE_ARN --body "<InfraDeployRoleArn output>"
+gh secret set AWS_CFN_EXEC_ROLE_ARN --body "$EXEC_ROLE"
 gh variable set AWS_REGION --body us-east-2
-gh variable set AWS_APP_DEPLOY_ROLE_ARN --body "<AppDeployRoleArn output>"
-gh variable set AWS_INFRA_DEPLOY_ROLE_ARN --body "<InfraDeployRoleArn output>"
-gh variable set AWS_CFN_EXEC_ROLE_ARN --body "$EXEC_ROLE"
 gh variable set STACK_IMAGE_ID --body "$AMI_ID"
 gh variable set STACK_VPC_ID --body "$VPC_ID"
 gh variable set STACK_AVAILABILITY_ZONE --body us-east-2a
@@ -111,8 +115,9 @@ gh variable set INFRA_DEPLOY_ENABLED --body true    # turns on the Deploy infras
 # gh variable set AUTO_DEPLOY --body true
 ```
 
-These identify roles; they grant nothing by themselves. Only workflows running on `main`
-of this repository can assume the roles.
+Only workflows running on `main` of this repository can assume the roles. Both AWS steps
+also set `mask-aws-account-id`, which hides the account id in everything logged after them
+(for example the ECR image address).
 
 ## 6. Connect and deploy
 
