@@ -40,6 +40,15 @@ aws cloudformation describe-stacks --stack-name finance-bootstrap \
 If the account already has a GitHub OIDC provider, add
 `--parameter-overrides CreateOidcProvider=false`.
 
+Only `main` of one repository may assume the deploy roles. GitHub identifies it by its
+immutable OIDC subject, which includes numeric owner and repository ids (the template's
+default is this repository's). For a fork or a different repository, look up its prefix
+and pass `GitHubSubjectPrefix=<sub_claim_prefix>`:
+
+```bash
+gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+```
+
 ## 2. Secrets (before the server starts)
 
 Each command stores one value as `/finance/prod/<name>` (SecureString). Typed values are
