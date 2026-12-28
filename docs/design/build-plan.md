@@ -73,7 +73,7 @@ Live India support, Alpaca automation (only after D-057), StockTwits (Q10), earn
   - costs stayed within budget for 4 consecutive weeks;
   - the owner signs off.
 - **At go-live:**
-  - move AWS to the Paid plan before **2027-06-20** and decide on the discount (D-127);
+  - decide on the AWS discount: stay on demand or buy the 1-year plan (D-127). The account is already on the Paid plan (D-139);
   - buy the voice number (D-112);
   - switch to a real WhatsApp number;
   - start the **$1,000 real test**, placed by the owner (D-056).
@@ -95,4 +95,4 @@ Live India support, Alpaca automation (only after D-057), StockTwits (Q10), earn
 | X credits ($15, auto top-up off) | 1c.2 |
 | SimpleFIN | 1d |
 | Refinance Gmail | 1e |
-| Voice number, real WhatsApp number, AWS Paid plan | Go-live |
+| Voice number, real WhatsApp number, AWS discount decision (Paid plan already done, D-139) | Go-live |
