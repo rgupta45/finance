@@ -28,13 +28,49 @@ roles: app deploys, infrastructure change sets, and the role CloudFormation itse
 The server's role lives here, in the stack only you deploy, so a change to the server
 template can never change who may use that role or what it may do.
 
+CloudFormation can't create IAM roles with the session credentials from `aws login`
+("The security token included in the request is invalid"). So the stack runs under its own
+role, `finance-bootstrap-deployer`, which you create once by hand (D-138). Its trust and
+permissions are in [`deploy/aws/bootstrap-deployer/`](../../deploy/aws/bootstrap-deployer/):
+only CloudFormation may use it, and it can manage only this stack's resources.
+
 ```bash
-aws cloudformation deploy --stack-name finance-bootstrap \
+# Once: the role CloudFormation uses for the bootstrap stack (D-138).
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+aws iam create-role --role-name finance-bootstrap-deployer \
+  --description "Used only by CloudFormation to manage the finance-bootstrap stack (D-138)" \
+  --assume-role-policy-document file://deploy/aws/bootstrap-deployer/trust-policy.json
+policy=$(mktemp)   # the AWS CLI can't read a policy from a pipe, so use a file
+sed "s/ACCOUNT_ID/$ACCOUNT_ID/g" deploy/aws/bootstrap-deployer/permissions-policy.json > "$policy"
+aws iam put-role-policy --role-name finance-bootstrap-deployer \
+  --policy-name manage-bootstrap-resources --policy-document "file://$policy"
+rm -f "$policy"
+DEPLOYER_ROLE=$(aws iam get-role --role-name finance-bootstrap-deployer --query Role.Arn --output text)
+
+aws cloudformation deploy --stack-name finance-bootstrap --role-arn "$DEPLOYER_ROLE" \
   --template-file deploy/aws/bootstrap.yaml --capabilities CAPABILITY_NAMED_IAM
 aws cloudformation update-termination-protection --stack-name finance-bootstrap \
   --enable-termination-protection
 aws cloudformation describe-stacks --stack-name finance-bootstrap \
   --query 'Stacks[0].Outputs' --output table
+```
+
+**Later changes to the bootstrap stack** go through a change set, so you see the effect
+before applying it. Keep every parameter's current value (in zsh, write each one out:
+zsh doesn't split a variable into words):
+
+```bash
+aws cloudformation create-change-set --stack-name finance-bootstrap --change-set-name <name> \
+  --template-body file://deploy/aws/bootstrap.yaml --role-arn "$DEPLOYER_ROLE" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameters ParameterKey=ServerStackName,UsePreviousValue=true \
+               ParameterKey=CreateOidcProvider,UsePreviousValue=true \
+               ParameterKey=GitHubSubjectPrefix,UsePreviousValue=true
+aws cloudformation wait change-set-create-complete --stack-name finance-bootstrap --change-set-name <name>
+aws cloudformation describe-change-set --stack-name finance-bootstrap --change-set-name <name> \
+  --query 'Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]' --output table
+# Apply only if it shows what you expect:
+aws cloudformation execute-change-set --stack-name finance-bootstrap --change-set-name <name>
 ```
 
 If the account already has a GitHub OIDC provider, add

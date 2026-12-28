@@ -41,6 +41,20 @@ health_ok() {
 	return 1
 }
 
+# Docker gets ECR credentials from AWS's credential helper (short-lived, from the server's
+# role) rather than `docker login`, which stores a 12-hour token in plain text. Writing the
+# config also drops any token an earlier `docker login` left behind.
+ecr_auth() {
+	local reg=$1 dir=${DOCKER_CONFIG:-~/.docker}
+	if command -v "${ECR_CREDENTIAL_HELPER:-docker-credential-ecr-login}" >/dev/null; then
+		install -d -m 700 "$dir"
+		printf '{"credHelpers": {"%s": "ecr-login"}}\n' "$reg" >"$dir/config.json.tmp" &&
+			chmod 600 "$dir/config.json.tmp" && mv "$dir/config.json.tmp" "$dir/config.json"
+		return
+	fi
+	log "WARNING: docker-credential-ecr-login missing (run server-bootstrap.sh); using docker login"
+	aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null
+}
 up_commit() {
 	# Called from `if`, where `set -e` is off: every step must fail explicitly.
 	# mode "rollback" skips the migrate service: the older image doesn't know the newer
@@ -52,7 +66,7 @@ up_commit() {
 	"$FINANCE_ROOT/deploy/scripts/fetch-secrets.sh" || return 1
 	load_env || return 1
 	reg=$(registry) || return 1
-	aws ecr get-login-password | docker login --username AWS --password-stdin "$reg" >/dev/null || return 1
+	ecr_auth "$reg" || return 1
 	export FINANCE_IMAGE="$reg/finance-api:${IMAGE_TAG:-$sha}"
 	log "deploying $sha ($FINANCE_IMAGE)"
 	docker pull --quiet "$FINANCE_IMAGE" >/dev/null || return 1
@@ -76,7 +90,12 @@ prune_images() {
 }
 
 git_ fetch --quiet origin
-full=$(git_ rev-parse --verify --quiet "$requested^{commit}") || die "unknown commit $requested"
+# The server keeps a shallow clone, so an older commit may be missing: fetch it by its id.
+if ! full=$(git_ rev-parse --verify --quiet "$requested^{commit}"); then
+	((${#requested} == 40)) || die "unknown commit $requested (give the full 40-character id to fetch it)"
+	git_ fetch --quiet --depth 1 origin "$requested" || die "commit $requested is not on origin"
+	full=$(git_ rev-parse --verify --quiet "$requested^{commit}") || die "unknown commit $requested"
+fi
 previous=$(cat "$deployed_file" 2>/dev/null || true)
 
 # Keep DNS right before deploying (the Elastic IP is stable; this is a safety net).
@@ -95,7 +114,10 @@ log "deploy of $full failed"
 dc ps || true
 if [[ -n "$previous" && "$previous" != "$full" ]]; then
 	log "rolling back to $previous"
+	# The rollback skips migrate, so its stopped container would keep the failed image in use.
+	dc rm -f -s migrate >/dev/null 2>&1 || true
 	IMAGE_TAG='' up_commit "$previous" rollback || die "rollback to $previous ALSO failed; investigate now (runbook: server-ops.md)"
 	log "rolled back to $previous"
+	prune_images "$FINANCE_IMAGE" none
 fi
 exit 1

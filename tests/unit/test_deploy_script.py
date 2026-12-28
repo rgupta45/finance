@@ -1,0 +1,185 @@
+"""deploy.sh against fake git, docker and aws: shallow-clone fetch, rollback cleanup, ECR auth.
+
+The real script and lib.sh run unchanged; only the external commands are fakes on PATH.
+Every fake appends its arguments to calls.log so the tests can check what was run.
+"""
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+GOOD = "a" * 40  # the commit currently deployed
+NEW = "b" * 40  # a commit the shallow clone doesn't have yet
+REGISTRY = "123456789012.dkr.ecr.us-east-2.amazonaws.com"
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("flock") is None, reason="needs flock (brew install flock)"
+)
+
+FAKE_GIT = r"""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+while args and args[0] in ("-c", "-C"):
+    args = args[2:]
+state = os.environ["FAKE_STATE"]
+open(os.path.join(state, "calls.log"), "a").write("git " + " ".join(args) + "\n")
+known = os.path.join(state, "known_commits")
+if args[0] == "fetch":
+    if len(args) > 3 and args[1:3] == ["--quiet", "--depth"]:
+        if args[-1] == os.environ.get("FAKE_MISSING_ON_ORIGIN"):
+            sys.exit(1)
+        open(known, "a").write(args[-1] + "\n")
+    sys.exit(0)
+if args[0] == "rev-parse":
+    sha = args[-1].split("^")[0]
+    have = open(known).read().split() if os.path.exists(known) else []
+    if sha in have:
+        print(sha)
+        sys.exit(0)
+    sys.exit(1)
+sys.exit(0)  # checkout and anything else
+"""
+
+FAKE_DOCKER = r"""#!/usr/bin/env python3
+import os, sys
+state = os.environ["FAKE_STATE"]
+args = sys.argv[1:]
+open(os.path.join(state, "calls.log"), "a").write(
+    "docker " + " ".join(args) + " IMAGE=" + os.environ.get("FINANCE_IMAGE", "") + "\n")
+if args[:1] == ["compose"]:
+    rest = args[1:]
+    while rest and rest[0] in ("-p", "--env-file", "-f"):
+        rest = rest[2:]
+    if rest[:1] == ["exec"]:  # app_ok: healthy unless the image is the broken one
+        sys.exit(1 if ":broken" in os.environ.get("FINANCE_IMAGE", "") else 0)
+    sys.exit(0)
+if args[:2] == ["image", "ls"]:
+    repo = REGISTRY + "/finance-api"
+    print(f"{repo}:{os.environ['FAKE_GOOD']}\n{repo}:broken")
+    sys.exit(0)
+if args[:1] == ["login"]:
+    sys.stdin.read()
+sys.exit(0)
+""".replace("REGISTRY", repr(REGISTRY))
+
+FAKE_AWS = r"""#!/usr/bin/env python3
+import os, sys
+log = os.path.join(os.environ["FAKE_STATE"], "calls.log")
+open(log, "a").write("aws " + " ".join(sys.argv[1:]) + "\n")
+if sys.argv[1:3] == ["sts", "get-caller-identity"]:
+    print("123456789012")
+elif sys.argv[1:3] == ["ecr", "get-login-password"]:
+    print("fake-ecr-token")
+"""
+
+
+def _exe(path: Path, body: str) -> None:
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+@pytest.fixture
+def env(tmp_path: Path) -> dict[str, str]:
+    root, state, bin_ = tmp_path / "root", tmp_path / "state", tmp_path / "bin"
+    scripts = root / "deploy" / "scripts"
+    scripts.mkdir(parents=True)
+    state.mkdir()
+    bin_.mkdir()
+    for name in ("deploy.sh", "lib.sh"):
+        shutil.copy(REPO / "deploy" / "scripts" / name, scripts / name)
+    envfile = tmp_path / "app.env"
+    _exe(scripts / "fetch-secrets.sh", f"#!/bin/sh\necho \"DOMAIN='example.test'\" > {envfile}\n")
+    _exe(scripts / "duckdns-update.sh", "#!/bin/sh\nexit 0\n")
+    _exe(bin_ / "git", FAKE_GIT)
+    _exe(bin_ / "docker", FAKE_DOCKER)
+    _exe(bin_ / "aws", FAKE_AWS)
+    _exe(bin_ / "sleep", "#!/bin/sh\nexit 0\n")  # health_ok waits 2s between 30 tries
+    _exe(bin_ / "curl", "#!/bin/sh\nexit 1\n")  # tls_ok: no certificate (only a warning)
+    _exe(bin_ / "docker-credential-ecr-login", "#!/bin/sh\nexit 0\n")
+    (state / "known_commits").write_text(GOOD + "\n")
+    finance_state = tmp_path / "finance-state"
+    finance_state.mkdir()
+    (finance_state / "deployed_sha").write_text(GOOD + "\n")
+    (finance_state / "deployed_image").write_text(f"{REGISTRY}/finance-api:{GOOD}\n")
+    return {
+        "PATH": f"{bin_}:{os.environ['PATH']}",
+        "FAKE_STATE": str(state),
+        "FAKE_GOOD": GOOD,
+        "FINANCE_ROOT": str(root),
+        "FINANCE_ENV_FILE": str(envfile),
+        "FINANCE_STATE_DIR": str(finance_state),
+        "DOCKER_CONFIG": str(tmp_path / "docker-config"),
+        "HOME": str(tmp_path),
+    }
+
+
+def run(env: dict[str, str], sha: str, **extra: str) -> subprocess.CompletedProcess[str]:
+    script = Path(env["FINANCE_ROOT"]) / "deploy" / "scripts" / "deploy.sh"
+    return subprocess.run(
+        ["bash", str(script), sha], env={**env, **extra}, capture_output=True, text=True, timeout=60
+    )
+
+
+def calls(env: dict[str, str]) -> list[str]:
+    return (Path(env["FAKE_STATE"]) / "calls.log").read_text().splitlines()
+
+
+def test_commit_missing_from_the_shallow_clone_is_fetched_by_id(env: dict[str, str]) -> None:
+    result = run(env, NEW)
+    assert result.returncode == 0, result.stderr
+    assert f"git fetch --quiet --depth 1 origin {NEW}" in calls(env)
+    assert (Path(env["FINANCE_STATE_DIR"]) / "deployed_sha").read_text().strip() == NEW
+
+
+def test_short_unknown_commit_asks_for_the_full_id(env: dict[str, str]) -> None:
+    result = run(env, "bbbbbbb")
+    assert result.returncode == 1
+    assert "full 40-character id" in result.stderr
+    assert not any(c.startswith("git fetch --quiet --depth") for c in calls(env))
+
+
+def test_commit_not_on_origin_fails_clearly(env: dict[str, str]) -> None:
+    result = run(env, NEW, FAKE_MISSING_ON_ORIGIN=NEW)
+    assert result.returncode == 1
+    assert "not on origin" in result.stderr
+
+
+def test_ecr_credentials_come_from_the_helper_not_a_stored_token(env: dict[str, str]) -> None:
+    config = Path(env["DOCKER_CONFIG"]) / "config.json"
+    config.parent.mkdir()
+    config.write_text(
+        json.dumps({"auths": {REGISTRY: {"auth": "c3RvcmVkLXRva2Vu"}}})
+    )  # an old docker login
+    result = run(env, NEW)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(config.read_text()) == {"credHelpers": {REGISTRY: "ecr-login"}}
+    assert oct(config.stat().st_mode & 0o777) == "0o600"
+    assert not any(c.startswith("docker login") for c in calls(env))
+    assert not any("get-login-password" in c for c in calls(env))
+
+
+def test_without_the_helper_it_falls_back_to_docker_login(env: dict[str, str]) -> None:
+    # The name is overridable because CI runners ship the real helper on PATH.
+    result = run(env, NEW, ECR_CREDENTIAL_HELPER="docker-credential-not-installed")
+    assert result.returncode == 0, result.stderr
+    assert "docker-credential-ecr-login missing" in result.stderr
+    assert any(c.startswith("docker login") for c in calls(env))
+
+
+def test_failed_deploy_rolls_back_and_cleans_up_the_failed_image(env: dict[str, str]) -> None:
+    result = run(env, NEW, IMAGE_TAG="broken")
+    assert result.returncode == 1
+    assert f"rolled back to {GOOD}" in result.stderr
+    log = calls(env)
+    rm_migrate = next(i for i, c in enumerate(log) if " rm -f -s migrate " in c)
+    rollback_up = next(i for i, c in enumerate(log) if " up -d --wait --no-deps " in c)
+    assert rm_migrate < rollback_up  # the stopped migrate container no longer pins the failed image
+    assert any(c.startswith(f"docker image rm {REGISTRY}/finance-api:broken") for c in log)
+    assert not any(c.startswith(f"docker image rm {REGISTRY}/finance-api:{GOOD}") for c in log)
+    assert (Path(env["FINANCE_STATE_DIR"]) / "deployed_sha").read_text().strip() == GOOD

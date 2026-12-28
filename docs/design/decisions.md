@@ -1235,3 +1235,15 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - HTTPS is unchanged: Caddy gets a free Let's Encrypt certificate for the subdomain over port 80 and serves everything over 443. DuckDNS only answers "which IP is this name"; it never sees the traffic.
 - **Risk:** DuckDNS is a free service run by volunteers, with no guarantees. An outage affects incoming webhooks and the dashboard, not outgoing alerts (same as the deSEC risk in C0).
 - **Two-way door:** moving to deSEC (if it reopens) or our own domain (D-074) means pointing the new name at the Elastic IP and changing the `domain` value.
+
+### D-138: The bootstrap stack runs under its own CloudFormation role, created by hand (amends D-129)
+- **Date:** 2026-12-28 · **Status:** Accepted · **Component:** C0
+- **Finding:** Deploying `finance-bootstrap` with the owner's `aws login` session failed: CloudFormation couldn't use those session credentials to create the IAM roles, the OIDC provider and the image repository ("The security token included in the request is invalid"), and the stack rolled back.
+- **Decision:**
+  - The bootstrap stack runs under a dedicated role, **`finance-bootstrap-deployer`**. Only CloudFormation can assume it (trust: `cloudformation.amazonaws.com`).
+  - Its permissions cover only what the bootstrap stack manages: **exactly the four roles the template creates** (never itself or any other name), the server's instance profile (with `AmazonSSMManagedInstanceCore` as the only attachable managed policy), the GitHub OIDC provider and the `finance-api` image repository.
+  - The real gate is `iam:PassRole`: only a principal allowed to pass this role can make CloudFormation use it, and today that is only the owner. No role in the templates may pass a wildcard of roles; a unit test enforces both this and the exact role list.
+  - It is the one role created outside a template: a stack can't create the role it runs under. The owner creates it once by hand, from the trust and permissions files in `deploy/aws/bootstrap-deployer/` (runbook step 1).
+  - Every later change to the bootstrap stack is a change set applied with `--role-arn` to this role, so the owner reviews the effect before it happens.
+- **Why not the owner's credentials:** they don't work through CloudFormation with `aws login`. A dedicated, narrowly scoped role is also reusable for later bootstrap changes, as with the OIDC subject change on 2026-12-28.
+- **Two-way door:** if CloudFormation later accepts `aws login` credentials, the stack can be deployed without `--role-arn`, and the role deleted.

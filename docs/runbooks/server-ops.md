@@ -57,15 +57,26 @@ and runs `deploy.sh <sha>` through SSM Run Command. By hand:
 It checks out the commit, refreshes secrets, updates DNS, pulls the image and runs
 `compose up --wait` (migrations first). Then it checks `/health` from the Caddy container to
 the api over the internal network. That check works before a certificate exists. If it
-fails, the script rolls back to the previous commit by itself and exits non-zero. A missing
-or invalid HTTPS certificate is reported as a warning, never a rollback.
+fails, the script rolls back to the previous commit by itself and exits non-zero, then
+removes the failed image. A missing or invalid HTTPS certificate is reported as a warning,
+never a rollback.
+
+The server keeps a shallow clone (latest commit only). For any other commit, give the
+**full 40-character id**: the script fetches that one commit from GitHub. Its image must
+already be in ECR (every deploy from `main` pushes one).
+
+Docker reads ECR credentials through AWS's credential helper, so no registry token is
+stored on disk. A server built before the helper existed warns "docker-credential-ecr-login
+missing" and falls back to `docker login`; run `/opt/finance/deploy/scripts/server-bootstrap.sh`
+once to install it.
 
 ## Roll back
 
 ```bash
 cat /var/lib/finance/deployed_sha          # what's live now
-git -C /opt/finance log --oneline -10      # pick an earlier commit
-/opt/finance/deploy/scripts/deploy.sh <earlier-sha>
+# Pick an earlier commit on GitHub (the server's clone is shallow), full 40-character id:
+#   gh run list --workflow deploy.yml --json headSha,conclusion   (on your Mac)
+/opt/finance/deploy/scripts/deploy.sh <earlier-full-sha>
 ```
 
 Migrations are expand/contract (LLD §1), so an older image runs against a newer schema.
