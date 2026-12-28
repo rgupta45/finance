@@ -5,11 +5,16 @@ Description: >-
   to deploy the app and the server stack (D-129). No long-lived AWS keys exist anywhere.
 
 Parameters:
-  GitHubRepo:
+  GitHubSubjectPrefix:
     Type: String
-    Default: rgupta45/finance
-    AllowedPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
-    Description: owner/name of the only repository allowed to assume the deploy roles.
+    Default: repo:rgupta45@40725752/finance@1498858652
+    AllowedPattern: "^repo:[A-Za-z0-9_.-]+@[0-9]+/[A-Za-z0-9_.-]+@[0-9]+$"
+    Description: >-
+      The only repository allowed to assume the deploy roles, in GitHub's immutable OIDC
+      subject form repo:<owner>@<owner id>/<repo>@<repo id>. The numeric ids mean a deleted
+      and re-created repository (or a renamed account) with the same name can't match.
+      Look it up with: gh api repos/<owner>/<repo>/actions/oidc/customization/sub
+      (field sub_claim_prefix).
   ServerStackName:
     Type: String
     Default: finance
@@ -71,7 +76,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:ref:refs/heads/main
       Policies:
         - PolicyName: push-image-and-run-deploy
           PolicyDocument:
@@ -132,7 +137,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+                token.actions.githubusercontent.com:sub: !Sub ${GitHubSubjectPrefix}:ref:refs/heads/main
       Policies:
         - PolicyName: change-sets-on-the-server-stack
           PolicyDocument:
