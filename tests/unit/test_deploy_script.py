@@ -165,8 +165,8 @@ def test_ecr_credentials_come_from_the_helper_not_a_stored_token(env: dict[str, 
 
 
 def test_without_the_helper_it_falls_back_to_docker_login(env: dict[str, str]) -> None:
-    os.remove(Path(env["PATH"].split(":")[0]) / "docker-credential-ecr-login")
-    result = run(env, NEW)
+    # The name is overridable because CI runners ship the real helper on PATH.
+    result = run(env, NEW, ECR_CREDENTIAL_HELPER="docker-credential-not-installed")
     assert result.returncode == 0, result.stderr
     assert "docker-credential-ecr-login missing" in result.stderr
     assert any(c.startswith("docker login") for c in calls(env))

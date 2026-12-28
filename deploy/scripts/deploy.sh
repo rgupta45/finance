@@ -46,7 +46,7 @@ health_ok() {
 # config also drops any token an earlier `docker login` left behind.
 ecr_auth() {
 	local reg=$1 dir=${DOCKER_CONFIG:-~/.docker}
-	if command -v docker-credential-ecr-login >/dev/null; then
+	if command -v "${ECR_CREDENTIAL_HELPER:-docker-credential-ecr-login}" >/dev/null; then
 		install -d -m 700 "$dir"
 		printf '{"credHelpers": {"%s": "ecr-login"}}\n' "$reg" >"$dir/config.json.tmp" &&
 			chmod 600 "$dir/config.json.tmp" && mv "$dir/config.json.tmp" "$dir/config.json"
