@@ -73,13 +73,14 @@ def clean_url(url: str | None) -> str | None:
         return None
     try:
         parts = urlsplit(url.strip())
+        port = parts.port  # raises for a port out of range or not a number
     except ValueError:
         return None
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
         return None
     host = parts.hostname.lower().removeprefix("www.")
-    if parts.port and parts.port not in (80, 443):
-        host = f"{host}:{parts.port}"
+    if port and port not in (80, 443):
+        host = f"{host}:{port}"
     query = sorted(
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=False)
@@ -95,14 +96,17 @@ _SCALES = {
     "billion": 1e9, "bn": 1e9, "bln": 1e9, "b": 1e9,
     "trillion": 1e12, "tn": 1e12, "t": 1e12,
 }  # fmt: skip
+# A dash is a minus sign only when it doesn't follow a digit, letter or "$" ("5-10%",
+# "$5-$6" are ranges, not negatives).
+_NEG = r"(?:(?<![\w$.])(?P<neg>-))?"
 _NUM = r"(?P<num>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
 _SCALE = r"(?:\s*(?P<scale>thousand|million|billion|trillion|mln|bln|mn|bn|tn|mm|k|m|b|t)\b)?"
 _MONEY = re.compile(
-    r"(?P<neg>-)?(?:\$|\bUSD\s?|\bUS\$\s?)" + _NUM + _SCALE
+    _NEG + r"(?:\$|\bUSD\s?|\bUS\$\s?)" + _NUM + _SCALE
     + r"(?P<per>\s*(?:per|a|/)\s*(?:diluted\s+)?share)?",
     re.IGNORECASE,
 )  # fmt: skip
-_PERCENT = re.compile(r"(?P<neg>-)?" + _NUM + r"\s*(?:%|\s+per\s?cent\b|\s+pct\b)", re.IGNORECASE)
+_PERCENT = re.compile(_NEG + _NUM + r"\s*(?:%|\s+per\s?cent\b|\s+pct\b)", re.IGNORECASE)
 _COUNT = re.compile(
     r"(?<![$\w.,])" + _NUM + r"\s+(?P<scale>thousand|million|billion|trillion)\b", re.IGNORECASE
 )

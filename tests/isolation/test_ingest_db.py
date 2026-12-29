@@ -167,3 +167,11 @@ async def test_sql_matcher_alias_and_trigram(rw: AsyncEngine) -> None:
         assert [(m.company_id, m.method, m.status) for m in close] == [
             (company, Method.TRIGRAM, "review")
         ]
+
+
+async def test_nul_characters_dont_lose_the_event(rw: AsyncEngine) -> None:
+    src = f"test-{uuid4().hex[:8]}"
+    ev = _ev(src, "A body with a stray \x00 character in it from a scraped page")
+    ev = ev.model_copy(update={"raw": {"html": "<p>\x00</p>"}})
+    (r,) = await IngestPipeline(rw).ingest(src, [ev])
+    assert r.stored

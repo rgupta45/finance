@@ -19,9 +19,10 @@ ever inserted: app_rw can't update or delete them (migration 0004).
 import json
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
@@ -123,29 +124,40 @@ class IngestPipeline:
         """Store a batch from one source and report it to source health.
 
         One transaction per event, so one bad event doesn't lose the rest; its error is
-        logged and counted against the source.
+        logged and counted against the source. Only events that went through (stored, or
+        already stored) count as items, so a source whose every event fails isn't "alive".
+        Health reporting never raises: if the database is down, that is logged and the
+        batch goes on.
         """
         now = datetime.now(UTC)
         self.index.prune(now)
         results: list[IngestResult] = []
+        done: list[NormalizedEvent] = []
         for ev in events:
             try:
                 results.append(await self.process(ev))
+                done.append(ev)
             except Exception as exc:
                 log.exception("ingest failed for %s item %s", ev.source, ev.source_item_id)
-                async with shared_session(self._engine) as session:
-                    await health.record_error(session, source, f"{type(exc).__name__}: {exc}")
-        lags = [
-            int((ev.received_at - ev.published_at).total_seconds() * 1000)
-            for ev in events
-            if ev.published_at is not None and ev.received_at >= ev.published_at
-        ]
-        if events:
-            async with shared_session(self._engine) as session:
-                await health.record_items(session, source, len(events), lags)
+                await self._report(health.record_error, source, f"{type(exc).__name__}: {exc}")
+        if done:
+            lags = [
+                int((ev.received_at - ev.published_at).total_seconds() * 1000)
+                for ev in done
+                if ev.published_at is not None and ev.received_at >= ev.published_at
+            ]
+            await self._report(health.record_items, source, len(done), lags)
         return results
 
+    async def _report(self, fn: Callable[..., Awaitable[None]], *args: object) -> None:
+        try:
+            async with shared_session(self._engine) as session:
+                await fn(session, *args)
+        except Exception:
+            log.exception("could not record source health for %s", args[0])
+
     async def process(self, ev: NormalizedEvent) -> IngestResult:
+        ev = _without_nul(ev)
         async with shared_session(self._engine) as session:
             repo = SqlCompanyRepository(session)
             matcher = CompanyMatcher(
@@ -291,6 +303,22 @@ class IngestPipeline:
             ),
             {"id": decision.cluster_id, "at": ev.received_at, "source": ev.source},
         )
+
+
+def _strip_nul(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_strip_nul(v) for v in value]
+    if isinstance(value, dict):
+        return {_strip_nul(k): _strip_nul(v) for k, v in value.items()}
+    return value
+
+
+def _without_nul(ev: NormalizedEvent) -> NormalizedEvent:
+    """PostgreSQL text and jsonb can't hold NUL characters; scraped text sometimes has them."""
+    fields = ("title", "body", "url", "entities", "tickers", "ciks", "raw", "source_item_id")
+    return ev.model_copy(update={f: _strip_nul(getattr(ev, f)) for f in fields})
 
 
 def _as_uuid(value: str | None) -> UUID:

@@ -12,7 +12,8 @@ moves each source between ok, degraded and silent and reports the changes.
     "silent" at 09:30:01 because it was quiet overnight.
   - degraded: error rate above 20% with at least 5 attempts in the window, or median lag
     above 3x the baseline.
-  - A silent source becomes ok as soon as an item arrives.
+  - A silent source becomes ok as soon as an item arrives, and only then: its window
+    closing doesn't clear it.
 
 The rules are pure functions over `HealthState`; `HealthStore` loads and saves the rows in
 events.source_health. Error text is redacted and truncated before it is stored.
@@ -30,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from finance.core.calendar import NEW_YORK, PRE_MARKET_OPEN, regular_hours, session
 from finance.core.logging import redact
 from finance.ingest.base import HeartbeatRule
+from finance.ingest.sources import SOURCE_RULES
 
 log = logging.getLogger(__name__)
 
@@ -43,11 +45,14 @@ LAG_FACTOR = 3.0
 ERROR_TEXT_MAX = 500
 _ALWAYS = datetime.min.replace(tzinfo=UTC)
 
-_RULES: dict[str, HeartbeatRule] = {}
+# Every process judges the same sources: the rules live in one module (ingest/sources.py)
+# that the worker imports, not in the adapters, which only the stream process loads.
+_RULES: dict[str, HeartbeatRule] = dict(SOURCE_RULES)
 _STARTED = datetime.now(UTC)
 
 
 def register_source(name: str, rule: HeartbeatRule) -> None:
+    """Add a rule at run time (tests). Real sources go in ingest/sources.py."""
     existing = _RULES.get(name)
     if existing is not None and existing != rule:
         raise ValueError(f"source {name!r} registered twice with different rules")
@@ -69,6 +74,7 @@ class HealthState:
     last_error: str | None = None
     items_1h: int = 0
     errors_1h: int = 0
+    lag_samples_1h: int = 0  # items this hour that had a lag (published_at known)
     p50_lag_ms: int | None = None
     lag_baseline_ms: int | None = None
 
@@ -97,7 +103,13 @@ def _roll(state: HealthState, now: datetime) -> HealthState:
             else round(BASELINE_ALPHA * state.p50_lag_ms + (1 - BASELINE_ALPHA) * baseline)
         )
     return replace(
-        state, window_start=now, items_1h=0, errors_1h=0, p50_lag_ms=None, lag_baseline_ms=baseline
+        state,
+        window_start=now,
+        items_1h=0,
+        errors_1h=0,
+        lag_samples_1h=0,
+        p50_lag_ms=None,
+        lag_baseline_ms=baseline,
     )
 
 
@@ -113,12 +125,21 @@ def on_items(state: HealthState, now: datetime, count: int, lags_ms: list[int]) 
     state = _roll(state, now)
     if count <= 0:
         return state
-    p50 = state.p50_lag_ms
+    p50, samples = state.p50_lag_ms, state.lag_samples_1h
     if lags_ms:
         n, batch = len(lags_ms), median(lags_ms)
-        prior = state.items_1h if p50 is not None else 0
-        p50 = round(batch if p50 is None else (p50 * prior + batch * n) / (prior + n))
-    state = replace(state, items_1h=state.items_1h + count, last_item_at=now, p50_lag_ms=p50)
+        if p50 is None or samples == 0:
+            p50 = round(batch)
+        else:
+            p50 = round((p50 * samples + batch * n) / (samples + n))
+        samples += n
+    state = replace(
+        state,
+        items_1h=state.items_1h + count,
+        lag_samples_1h=samples,
+        last_item_at=now,
+        p50_lag_ms=p50,
+    )
     return _set_status(state, "ok", now) if state.status == "silent" else state
 
 
@@ -160,8 +181,11 @@ def judge(
         quiet = (now - since).total_seconds()
         if quiet > rule.max_silence_s:
             return "silent", f"no item for {int(quiet)}s (limit {rule.max_silence_s}s)"
+    elif state.status == "silent":
+        # The window closing proves nothing: stay silent until an item arrives.
+        return "silent", "still no item since going silent"
     attempts = state.items_1h + state.errors_1h
-    if state.errors_1h >= ERROR_MIN_ATTEMPTS and state.errors_1h / attempts > ERROR_RATE_MAX:
+    if attempts >= ERROR_MIN_ATTEMPTS and state.errors_1h / attempts > ERROR_RATE_MAX:
         return "degraded", f"{state.errors_1h} errors in {attempts} attempts this hour"
     if (
         state.p50_lag_ms is not None
@@ -184,7 +208,7 @@ def evaluate(
 
 _SELECT = (
     "SELECT source, window_start, status_since, status, last_item_at, last_error_at, "
-    "last_error, items_1h, errors_1h, p50_lag_ms, lag_baseline_ms "
+    "last_error, items_1h, errors_1h, lag_samples_1h, p50_lag_ms, lag_baseline_ms "
     "FROM events.source_health WHERE source = :s FOR UPDATE"
 )
 
@@ -217,7 +241,8 @@ class HealthStore:
                 "UPDATE events.source_health SET window_start = :window_start, "
                 "status_since = :status_since, status = :status, last_item_at = :last_item_at, "
                 "last_error_at = :last_error_at, last_error = :last_error, "
-                "items_1h = :items_1h, errors_1h = :errors_1h, p50_lag_ms = :p50_lag_ms, "
+                "items_1h = :items_1h, errors_1h = :errors_1h, lag_samples_1h = :lag_samples_1h, "
+                "p50_lag_ms = :p50_lag_ms, "
                 "lag_baseline_ms = :lag_baseline_ms WHERE source = :source"
             ),
             state.__dict__,

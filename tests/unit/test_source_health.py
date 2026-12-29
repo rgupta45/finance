@@ -137,3 +137,35 @@ async def test_ping_failure_is_logged_without_the_url(capsys: pytest.CaptureFixt
     out = capsys.readouterr().out
     assert "secret-uuid" not in out
     assert "HTTPStatusError" in out
+
+
+def test_silent_stays_silent_after_the_window_closes() -> None:
+    st, _ = h.evaluate(_state(last_item_at=OPEN), RULE, OPEN + timedelta(hours=2), LONG_AGO)
+    assert st.status == "silent"
+    after_close = datetime(2026, 12, 29, 22, 0, tzinfo=UTC)
+    st, change = h.evaluate(st, RULE, after_close, LONG_AGO)
+    assert st.status == "silent" and change is None
+    # Never-silent sources are still ok outside the window.
+    assert h.judge(_state(last_item_at=LONG_AGO), RULE, after_close, LONG_AGO)[0] == "ok"
+
+
+def test_error_rate_counts_attempts_not_just_errors() -> None:
+    now = OPEN + timedelta(minutes=5)
+    st = h.on_items(_state(last_item_at=now), now, 1, [])
+    for _ in range(4):
+        st = h.on_error(st, now, "boom")
+    assert h.judge(st, RULE, now)[0] == "degraded"  # 4 errors in 5 attempts
+
+
+def test_items_without_lag_dont_dilute_the_median() -> None:
+    st = h.on_items(_state(), OPEN, 100, [1000])
+    st = h.on_items(st, OPEN + timedelta(minutes=1), 10, [9000] * 10)
+    assert st.lag_samples_1h == 11
+    assert st.p50_lag_ms == round((1000 * 1 + 9000 * 10) / 11)
+
+
+def test_empty_sources_url_counts_as_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from finance.core.config import AppConfig
+
+    monkeypatch.setenv("HEALTHCHECKS_SOURCES_URL", "")
+    assert AppConfig(_env_file=None).healthchecks_sources_url is None  # type: ignore[call-arg]

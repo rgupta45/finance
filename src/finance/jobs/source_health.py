@@ -54,7 +54,7 @@ async def check_sources(timestamp: int) -> list[str]:
         registered = health.registered()
         silent = sorted(s for s, st in statuses.items() if st == "silent" and s in registered)
         url = get_config().healthchecks_sources_url
-        if url is not None:
+        if url is not None and url.get_secret_value():
             await ping_healthchecks(url.get_secret_value(), silent)
         return silent
     finally:

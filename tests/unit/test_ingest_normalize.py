@@ -74,3 +74,19 @@ def test_clean_url() -> None:
 def test_tickers_from_exchange_tags_and_cashtags() -> None:
     text = "Acme (NASDAQ: ACME) and Berkshire (NYSE: BRK.B) rose; $NVDA too. Cost $5."
     assert sorted(extract_tickers(text)) == ["ACME", "BRK.B", "NVDA"]
+
+
+@pytest.mark.parametrize("text", ["sales rose 5-10%", "between $5-$6", "guided 3-4% growth"])
+def test_ranges_are_not_negative(text: str) -> None:
+    assert all(n.value > 0 for n in extract_numbers(text))
+
+
+def test_real_minus_signs_stay() -> None:
+    assert [n.value for n in extract_numbers("margin fell -3%")] == [-3.0]
+    assert [n.value for n in extract_numbers("a loss of -$2 million")] == [-2e6]
+
+
+def test_bad_ports_dont_raise() -> None:
+    assert clean_url("http://example.com:99999/a") is None
+    assert clean_url("http://example.com:abc/a") is None
+    assert clean_url("http://example.com:8080/a") == "https://example.com:8080/a"

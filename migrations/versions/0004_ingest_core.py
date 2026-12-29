@@ -264,6 +264,7 @@ _EVENTS = [
       window_start    TIMESTAMPTZ NOT NULL DEFAULT now(),
       items_1h        INT NOT NULL DEFAULT 0,
       errors_1h       INT NOT NULL DEFAULT 0,
+      lag_samples_1h  INT NOT NULL DEFAULT 0,
       p50_lag_ms      INT,
       lag_baseline_ms INT,
       status          TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok', 'degraded', 'silent')),
