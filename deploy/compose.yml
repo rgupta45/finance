@@ -128,6 +128,7 @@ services:
       DATABASE_URL: postgresql://app_rw:${APP_RW_PASSWORD}@postgres:5432/finance
       ALPACA_KEY: ${ALPACA_KEY:-}
       ALPACA_SECRET: ${ALPACA_SECRET:-}
+      FINNHUB_KEY: ${FINNHUB_KEY:-}
     depends_on:
       postgres:
         condition: service_healthy

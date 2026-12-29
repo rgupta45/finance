@@ -25,6 +25,7 @@ FAKE_ENV = {
     "BLIND_INDEX_KEY": base64.b64encode(b"b" * 32).decode(),
     "DOMAIN": "example.duckdns.org",
     "ALPACA_KEY": "fake-alpaca-key",
+    "FINNHUB_KEY": "fake-finnhub-key",
     "ALPACA_SECRET": "fake-alpaca-secret",
 }
 needs_docker = pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
@@ -85,13 +86,16 @@ def test_each_container_gets_only_its_own_secrets(tmp_path: Path) -> None:
     assert set(services["caddy"]["environment"]) == {"DOMAIN"}
     for name, svc in services.items():
         assert "env_file" not in svc, f"{name} would receive every secret"
-    # Only the stream talks to Alpaca, and it gets nothing else secret (D-142).
+    # Only the stream talks to Alpaca and Finnhub, and it gets nothing else secret
+    # (D-142, D-144).
     stream_env = services["stream"]["environment"]
     assert stream_env["ALPACA_KEY"] == "fake-alpaca-key"
-    assert set(stream_env) == {"APP_ENV", "DATABASE_URL", "ALPACA_KEY", "ALPACA_SECRET"}
+    assert stream_env["FINNHUB_KEY"] == "fake-finnhub-key"
+    source_keys = {"ALPACA_KEY", "ALPACA_SECRET", "FINNHUB_KEY"}
+    assert set(stream_env) == {"APP_ENV", "DATABASE_URL"} | source_keys
     for name, svc in services.items():
         if name != "stream":
-            assert not {"ALPACA_KEY", "ALPACA_SECRET"} & set(svc.get("environment") or {}), name
+            assert not source_keys & set(svc.get("environment") or {}), name
 
 
 @needs_docker

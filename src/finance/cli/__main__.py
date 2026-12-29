@@ -5,6 +5,7 @@
   watch add|remove --user ID TICKER... [--exchange MIC]
   watch list --user ID
   refresh sec | refresh openfigi
+  stats sources [--days N]                      (which source reports stories first)
 
 --user defaults to the FINANCE_USER environment variable.
 """
@@ -14,12 +15,15 @@ import asyncio
 import os
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from finance.cli import users, watch
 from finance.core.config import get_config
+from finance.core.db import shared_session
 from finance.core.errors import ConfigError
 from finance.core.logging import configure_logging
+from finance.ingest import stats
 
 
 def _uuid(value: str) -> UUID:
@@ -60,6 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("refresh").add_subparsers(dest="action", required=True)
     r.add_parser("sec", help="refresh companies and listings from the SEC ticker list")
     r.add_parser("openfigi", help="map watched companies to FIGIs")
+
+    st = sub.add_parser("stats").add_subparsers(dest="action", required=True)
+    ss = st.add_parser("sources", help="first-reporter statistics per source (D-144)")
+    ss.add_argument("--days", type=int, default=30, help="stories first seen in the last N days")
     return p
 
 
@@ -94,12 +102,27 @@ async def run(args: argparse.Namespace) -> int:
             n = await watch.remove(args.user, args.tickers, args.exchange)
             print(f"removed {n}")
         return 0
+    if args.group == "stats":
+        return await _stats(args.days)
     from finance.jobs import company_master  # needs the queue app; import only when used
 
     counts = await (
         company_master.run_sec_refresh() if args.action == "sec" else company_master.run_figi_fill()
     )
     print(" ".join(f"{k}={v}" for k, v in counts.items()))
+    return 0
+
+
+async def _stats(days: int) -> int:
+    if days <= 0:
+        raise ValueError("--days must be positive")
+    until = datetime.now(UTC)
+    async with shared_session() as session:
+        rows = await stats.first_reporter(session, until - timedelta(days=days), until)
+    for line in stats.format_table(rows):
+        print(line)
+    if not rows:
+        print(f"no stories in the last {days} days")
     return 0
 
 

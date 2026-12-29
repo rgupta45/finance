@@ -1,24 +1,23 @@
-"""The `stream` container: everything that talks to Alpaca (LLD 2.1, D-108, D-142).
+"""The `stream` container: the real-time news sources (LLD 2.1, D-108, D-142, D-144).
 
     python -m finance.ingest.stream
 
-Three loops in one process, sharing one ingest pipeline (one de-duplication index):
-  - the live news socket for the top stocks on the watch list;
-  - the news poll, every minute, for every watched stock (a safety net for the socket);
-  - daily bars, after each close.
+Loops in one process, sharing one ingest pipeline (one de-duplication index), so the same
+story from different sources forms one cluster:
+  - Alpaca: the live news socket for the top stocks on the watch list; the news poll,
+    every minute, for every watched stock (a safety net for the socket); daily bars;
+  - Finnhub company news and earnings calendar, and the press-release wires (polls.py).
 They live here, not in the job worker, so this is the only container holding the Alpaca
-keys.
+and Finnhub keys. Each source runs only if its key is configured (the wires need none).
 
 Stops cleanly on SIGTERM/SIGINT. Touches /tmp/finance-stream.alive every few seconds for
-the container health check. Without keys it logs an error, reports it to source health
-(so the silent-source alarm fires), and idles instead of crash-looping.
+the container health check. A source without its key logs an error and reports it to
+source health (so the silent-source alarm fires) instead of crash-looping.
 """
 
 import asyncio
-import contextlib
 import logging
 import signal
-import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime
@@ -51,7 +50,13 @@ from finance.ingest.adapters.alpaca_news import (
     fresh_items,
     normalize_news,
 )
+from finance.ingest.adapters.finnhub import NEWS_SOURCE as FINNHUB_NEWS
+from finance.ingest.adapters.finnhub import FinnhubClient
+from finance.ingest.adapters.finnhub_earnings import SOURCE as FINNHUB_EARNINGS
+from finance.ingest.adapters.press import FeedReader
+from finance.ingest.loops import report, run_every, wait_or_stop
 from finance.ingest.pipeline import IngestPipeline
+from finance.ingest.polls import NewsPolls
 from finance.ingest.watchlist import WatchedListing, split_for_stream, watched_listings
 
 log = logging.getLogger(__name__)
@@ -62,22 +67,22 @@ POLL_EVERY_S = 60.0
 BARS_CHECK_EVERY_S = 300.0
 
 
-async def report(engine: AsyncEngine, fn: Callable[..., Awaitable[None]], *args: Any) -> None:
-    """A source-health write that never raises (the database may be briefly down)."""
-    try:
-        async with shared_session(engine) as s:
-            await fn(s, *args)
-    except Exception:
-        log.exception("could not record source health")
-
-
 class StreamService:
-    def __init__(self, engine: AsyncEngine, client: AlpacaClient, creds: Credentials) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        client: AlpacaClient,
+        creds: Credentials,
+        *,
+        pipeline: IngestPipeline | None = None,
+        lock: asyncio.Lock | None = None,
+    ) -> None:
         self.engine = engine
         self.client = client
         self.creds = creds
-        self.pipeline = IngestPipeline(engine)
-        self.lock = asyncio.Lock()  # one ingest at a time: socket and poll share the index
+        self.pipeline = pipeline or IngestPipeline(engine)
+        # One ingest at a time: every loop in this process shares the index.
+        self.lock = lock or asyncio.Lock()
         self.seen = SeenIds()
         self.cursor = PollCursor()
         self.bars_done_for: date | None = None  # session whose bars this process fetched
@@ -215,32 +220,16 @@ class StreamService:
         stop: asyncio.Event,
     ) -> None:
         """Run `fn` every `seconds` until `stop`; failures go to the source's health."""
-        while not stop.is_set():
-            started = time.monotonic()
-            try:
-                await fn()
-            except AlpacaError as exc:
-                log.warning("%s failed: %s", health_source, exc)
-                await report(self.engine, health.record_error, health_source, str(exc))
-            except Exception as exc:
-                log.exception("%s failed", health_source)
-                await report(self.engine, health.record_error, health_source, type(exc).__name__)
-            await wait_or_stop(stop, max(1.0, seconds - (time.monotonic() - started)))
+        await run_every(self.engine, seconds, fn, health_source, stop, expected=(AlpacaError,))
 
     async def run(self, stop: asyncio.Event) -> None:
-        await self.pipeline.load_index()
+        """The Alpaca loops. The caller has loaded the shared pipeline's index."""
         await self.resume_cursor()
         await asyncio.gather(
             self.news_stream().run(stop),
             self.every(POLL_EVERY_S, self.poll_once, SOURCE, stop),
             self.every(BARS_CHECK_EVERY_S, self.bars_once, bars.SOURCE, stop),
-            keep_alive_file(stop),
         )
-
-
-async def wait_or_stop(stop: asyncio.Event, seconds: float) -> None:
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(stop.wait(), timeout=seconds)
 
 
 async def keep_alive_file(stop: asyncio.Event, path: Path = ALIVE_FILE) -> None:
@@ -257,20 +246,38 @@ async def main() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     engine = get_engine()
+    pipeline = IngestPipeline(engine)
+    lock = asyncio.Lock()
+    closers: list[Callable[[], Awaitable[None]]] = []
+    loops: list[Awaitable[Any]] = [keep_alive_file(stop)]
     try:
+        await pipeline.load_index()
         if config.alpaca_key is None or config.alpaca_secret is None:
-            log.error("ALPACA_KEY / ALPACA_SECRET not set: the stream is idle")
+            log.error("ALPACA_KEY / ALPACA_SECRET not set: Alpaca sources are off")
             for source in (SOURCE, STREAM_HEALTH, bars.SOURCE):
                 await report(engine, health.record_error, source, "Alpaca keys not configured")
-            await keep_alive_file(stop)
-            return
-        creds = Credentials(config.alpaca_key, config.alpaca_secret)
-        client = AlpacaClient(creds)
-        try:
-            await StreamService(engine, client, creds).run(stop)
-        finally:
-            await client.aclose()
+        else:
+            creds = Credentials(config.alpaca_key, config.alpaca_secret)
+            client = AlpacaClient(creds)
+            closers.append(client.aclose)
+            service = StreamService(engine, client, creds, pipeline=pipeline, lock=lock)
+            loops.append(service.run(stop))
+        finnhub: FinnhubClient | None = None
+        if config.finnhub_key is None:
+            log.error("FINNHUB_KEY not set: Finnhub sources are off")
+            for source in (FINNHUB_NEWS, FINNHUB_EARNINGS):
+                await report(engine, health.record_error, source, "Finnhub key not configured")
+        else:
+            finnhub = FinnhubClient(config.finnhub_key)
+            closers.append(finnhub.aclose)
+        feeds = FeedReader()
+        closers.append(feeds.aclose)
+        polls = NewsPolls(engine, pipeline, lock, finnhub=finnhub, feeds=feeds)
+        loops.extend(polls.loops(stop))
+        await asyncio.gather(*loops)
     finally:
+        for close in closers:
+            await close()
         await engine.dispose()
         log.info("stream stopped")
 

@@ -146,8 +146,10 @@ async def test_daily_bars_upsert_once_per_session(rw: AsyncEngine) -> None:
     svc = _service(rw, fake)
     after_close = datetime(2026, 12, 29, 23, 30, tzinfo=UTC)  # 18:30 New York
     assert await svc.bars_once(after_close) >= 2
+    fetches = fake.calls.count("/v2/stocks/bars")  # >1 when the shared DB watches >50 stocks
+    assert fetches >= 1
     assert await svc.bars_once(after_close) == 0  # same session: no second fetch
-    assert fake.calls.count("/v2/stocks/bars") == 1
+    assert fake.calls.count("/v2/stocks/bars") == fetches
 
     async with shared_session(rw) as s:
         rows = (

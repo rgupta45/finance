@@ -40,7 +40,7 @@ _SPACE = re.compile(r"\s+")
 _TRACKING_PARAMS = {
     "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "cmpid", "cmp", "ref",
     "ref_src", "referrer", "src", "source", "spm", "igshid", "yclid", "_hsenc", "_hsmi",
-    "mkt_tok", "ncid", "sr_share", "smid", "taid", "guccounter",
+    "mkt_tok", "ncid", "sr_share", "smid", "taid", "guccounter", "feedref",
 }  # fmt: skip
 
 

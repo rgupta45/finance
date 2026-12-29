@@ -77,6 +77,7 @@ services:
       # it the stream idles and the silent-source alarm says so (D-142).
       ALPACA_KEY: ${ALPACA_KEY:-}
       ALPACA_SECRET: ${ALPACA_SECRET:-}
+      FINNHUB_KEY: ${FINNHUB_KEY:-}
     logging: *logging
 
   # HTTPS for the DuckDNS subdomain. Certificates come from Let's Encrypt via the HTTP-01 /
