@@ -29,6 +29,7 @@ ALLOWED: dict[str, set[str]] = {
 _COMPONENTS = set(ALLOWED)
 ALLOWED["jobs"] = set(_COMPONENTS)
 ALLOWED["api"] = _COMPONENTS | {"jobs"}
+ALLOWED["cli"] = _COMPONENTS | {"jobs"}  # owner command line, an entry point too
 
 
 def _finance_imports(path: Path) -> set[str]:

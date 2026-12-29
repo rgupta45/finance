@@ -9,3 +9,6 @@ adapter refers to it (`expected_heartbeat = SOURCE_RULES["alpaca_news"]`).
 from finance.ingest.base import HeartbeatRule
 
 SOURCE_RULES: dict[str, HeartbeatRule] = {}
+
+# Company master (1a.1b): the SEC ticker list, refreshed daily.
+SOURCE_RULES["sec_tickers"] = HeartbeatRule(max_silence_s=26 * 3600, window="always")

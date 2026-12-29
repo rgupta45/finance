@@ -62,6 +62,9 @@ services:
       BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?missing in /run/finance/app.env}
       # Optional: without it the source-health job only logs (jobs/source_health.py).
       HEALTHCHECKS_SOURCES_URL: ${HEALTHCHECKS_SOURCES_URL:-}
+      # Company master jobs (1a.1b). Optional: the jobs fail clearly without them.
+      SEC_CONTACT_EMAIL: ${SEC_CONTACT_EMAIL:-}
+      OPENFIGI_KEY: ${OPENFIGI_KEY:-}
     logging: *logging
 
   # HTTPS for the DuckDNS subdomain. Certificates come from Let's Encrypt via the HTTP-01 /
