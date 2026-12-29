@@ -220,6 +220,18 @@ def test_no_script_logs_the_domain() -> None:
             assert not pattern.search(line), f"{script.name}:{n} prints the domain"
 
 
+def test_a_stuck_helper_install_times_out_and_falls_back(env: dict[str, str]) -> None:
+    bin_ = Path(env["PATH"].split(":")[0])
+    _exe(bin_ / "dnf", "#!/bin/sh\nexit 1\n")  # e.g. killed by the timeout
+    fake_timeout = '#!/bin/sh\necho "timeout $*" >> "$FAKE_STATE/calls.log"\nshift\nexec "$@"\n'
+    _exe(bin_ / "timeout", fake_timeout)
+    result = run(env, NEW, ECR_CREDENTIAL_HELPER="docker-credential-not-installed")
+    assert result.returncode == 0, result.stderr
+    assert any(c.startswith("timeout 120 dnf install") for c in calls(env))
+    assert "could not install the ECR credential helper" in result.stderr
+    assert any(c.startswith("docker login") for c in calls(env))
+
+
 def test_failed_deploy_rolls_back_and_cleans_up_the_failed_image(env: dict[str, str]) -> None:
     result = run(env, NEW, IMAGE_TAG="broken")
     assert result.returncode == 1

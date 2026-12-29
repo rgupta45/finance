@@ -48,9 +48,13 @@ ecr_auth() {
 	local reg=$1 dir=${DOCKER_CONFIG:-~/.docker} helper=${ECR_CREDENTIAL_HELPER:-docker-credential-ecr-login}
 	# A server set up before the helper was added lacks it. The deploy runs as root, so
 	# install it here rather than store a registry password on disk.
+	# Time-limited: a dnf busy elsewhere (e.g. the weekly OS update) must not hold up a
+	# deploy, which runs under the deploy lock; on timeout it falls back to docker login.
 	if ! command -v "$helper" >/dev/null && command -v dnf >/dev/null; then
 		log "installing the ECR credential helper"
-		dnf install -y -q amazon-ecr-credential-helper >/dev/null 2>&1 ||
+		local -a limit=()
+		command -v timeout >/dev/null && limit=(timeout 120)
+		${limit[@]+"${limit[@]}"} dnf install -y -q amazon-ecr-credential-helper >/dev/null 2>&1 ||
 			log "WARNING: could not install the ECR credential helper"
 	fi
 	if command -v "$helper" >/dev/null; then
