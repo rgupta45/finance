@@ -30,7 +30,7 @@ import numpy as np
 from datasketch import MinHash, MinHashLSH
 
 from finance.ingest.base import ExtractedNumber, NormalizedEvent
-from finance.ingest.normalize import clean_url, normalize_text, tokens
+from finance.ingest.normalize import canonical_ticker, clean_url, normalize_text, tokens
 
 NUM_PERM = 128
 SHINGLE_WORDS = 5
@@ -86,8 +86,14 @@ def url_fingerprint(url: str | None) -> bytes | None:
 
 
 def entities(ev: NormalizedEvent) -> list[str]:
-    """What the event names: its entities and stated tickers, as stored in events.entities."""
-    return sorted({e.strip().upper() for e in [*ev.entities, *ev.tickers] if e.strip()})
+    """What the event names: its entities and stated tickers, as stored in events.entities.
+
+    Tickers are put in the stored form (BRK.B), so one company spelled two ways by two
+    sources is one fact, not a conflict that would keep their copies from merging.
+    """
+    names = {e.strip().upper() for e in ev.entities if e.strip()}
+    names |= {canonical_ticker(t) for t in ev.tickers if t.strip()}
+    return sorted(names)
 
 
 def facts_from(numbers: Iterable[ExtractedNumber], names: Iterable[str]) -> set[Fact]:
