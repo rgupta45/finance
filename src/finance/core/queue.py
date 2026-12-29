@@ -38,6 +38,7 @@ TASK_MODULES = [
     "finance.jobs.ping",
     "finance.jobs.source_health",
     "finance.jobs.company_master",
+    "finance.jobs.regulatory",
 ]
 
 

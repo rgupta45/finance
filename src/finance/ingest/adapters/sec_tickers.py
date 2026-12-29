@@ -162,7 +162,7 @@ class SecClient:
         self._last = 0.0
         self._lock = asyncio.Lock()
 
-    async def get_json(self, url: str) -> Any:
+    async def _get(self, url: str) -> httpx.Response:
         async with self._lock:
             wait = self._last + MIN_INTERVAL_S - time.monotonic()
             if wait > 0:
@@ -173,7 +173,14 @@ class SecClient:
         ) as client:
             response = await client.get(url)
         response.raise_for_status()
-        return response.json()
+        return response
+
+    async def get_json(self, url: str) -> Any:
+        return (await self._get(url)).json()
+
+    async def get_bytes(self, url: str) -> bytes:
+        """The raw body (feeds are XML; the parser reads their declared encoding)."""
+        return (await self._get(url)).content
 
     async def tickers(self) -> ParseResult:
         return parse(await self.get_json(URL))
