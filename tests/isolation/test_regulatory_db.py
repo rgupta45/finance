@@ -96,8 +96,10 @@ async def test_edgar_poll_stores_watched_filings_linked_by_cik(rw: AsyncEngine) 
     rt = _runtime(rw)
     result = await reg.poll_edgar(WEEKDAY_11AM, rt=rt, fetch=fetch)
     assert result is not None and result.stored == 2 and not result.failed
-    # A second poll (another process, nothing remembered) stores nothing twice.
-    await reg.poll_edgar(WEEKDAY_11AM, rt=_runtime(rw), fetch=fetch)
+    # A restarted process remembers what was stored lately: it passes nothing through again.
+    again = await reg.poll_edgar(WEEKDAY_11AM, rt=_runtime(rw), fetch=fetch)
+    # Only the unwatched filing (never stored) is new to it.
+    assert again is not None and (again.fetched, again.stored) == (1, 0)
 
     async with shared_session(rw) as s:
         rows = (
@@ -140,7 +142,9 @@ async def test_halts_store_each_halt_and_resumption_separately(rw: AsyncEngine) 
     ticker = _ticker()
     company = await _watched_company(rw, ticker, _cik())
     other = _ticker()  # not watched
-    today = datetime.now(UTC).astimezone(halts.NEW_YORK).strftime("%m/%d/%Y")
+    # Yesterday, so the resumption time is always in the past (a future one is withheld).
+    day = datetime.now(UTC).astimezone(halts.NEW_YORK) - timedelta(days=1)
+    today = day.strftime("%m/%d/%Y")
     feeds = [
         rss(_item(ticker, "LUDP"), _item(other, "T1")),
         rss(

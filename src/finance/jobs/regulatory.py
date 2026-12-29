@@ -19,7 +19,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -52,24 +52,48 @@ class Runtime:
 
 
 _runtime: Runtime | None = None
+_runtime_lock = asyncio.Lock()  # both tasks start in the same minute: build it once
 
 
 async def runtime(engine: AsyncEngine | None = None) -> Runtime:
     global _runtime
-    if _runtime is None:
-        eng = engine or get_engine()
-        pipeline = IngestPipeline(eng)
-        await pipeline.load_index()
-        _runtime = Runtime(eng, pipeline, asyncio.Lock())
+    async with _runtime_lock:
+        if _runtime is None:
+            eng = engine or get_engine()
+            pipeline = IngestPipeline(eng)
+            await pipeline.load_index()
+            _runtime = Runtime(eng, pipeline, asyncio.Lock())
     return _runtime
 
 
-def _ingester(rt: Runtime, source: str) -> Callable[[Sequence[NormalizedEvent]], Awaitable[int]]:
-    async def ingest(events: Sequence[NormalizedEvent]) -> int:
+def _ingester(
+    rt: Runtime, source: str
+) -> Callable[[Sequence[NormalizedEvent]], Awaitable[set[str]]]:
+    """Store events one by one, so the poller learns exactly which went through."""
+
+    async def ingest(events: Sequence[NormalizedEvent]) -> set[str]:
+        went: set[str] = set()
         async with rt.lock:  # one ingest at a time: the polls share the index
-            return len(await rt.pipeline.ingest(source, events))
+            for ev in events:
+                if await rt.pipeline.ingest(source, [ev]):
+                    went.add(ev.source_item_id)
+        return went
 
     return ingest
+
+
+async def recent_ids(engine: AsyncEngine, source: str, since: datetime) -> list[str]:
+    """Ids this source stored recently: a restarted poller skips them, instead of passing
+    old items through the pipeline again (which would count hours of "lag")."""
+    async with shared_session(engine) as s:
+        rows = await s.execute(
+            text(
+                "SELECT source_item_id FROM events.event "
+                "WHERE source = :s AND received_at > :since ORDER BY received_at"
+            ),
+            {"s": source, "since": since},
+        )
+        return [r[0] for r in rows]
 
 
 async def _report(engine: AsyncEngine, fn: Callable[..., Awaitable[None]], *args: Any) -> None:
@@ -131,8 +155,11 @@ async def poll_edgar(
                 email = get_config().sec_contact_email
                 client = SecClient(email.get_secret_value() if email else None)
                 fetch = client.get_bytes
-            rt.edgar_poller = edgar.EdgarPoller(fetch=fetch, ingest=_ingester(rt, edgar.SOURCE))
-            rt.edgar_poller.cursor.resume_from = await _last_success(rt.engine, edgar.SOURCE)
+            poller = edgar.EdgarPoller(fetch=fetch, ingest=_ingester(rt, edgar.SOURCE))
+            poller.cursor.resume_from = await _last_success(rt.engine, edgar.SOURCE)
+            for item in await recent_ids(rt.engine, edgar.SOURCE, now - timedelta(days=2)):
+                poller.seen.add(item)
+            rt.edgar_poller = poller
         ciks = await watched_ciks(rt.engine)
         if not ciks:
             await _report(rt.engine, health.record_alive, edgar.SOURCE)
@@ -148,6 +175,13 @@ async def poll_edgar(
             health.record_error,
             edgar.SOURCE,
             f"feed outran {edgar.MAX_PAGES} pages: filings may be missing",
+        )
+    if result.given_up:
+        await _report(
+            rt.engine,
+            health.record_error,
+            edgar.SOURCE,
+            f"gave up on {len(result.given_up)} filing(s) after repeated store failures",
         )
     if not result.failed:
         await _report(rt.engine, health.record_alive, edgar.SOURCE)
@@ -173,9 +207,12 @@ async def poll_halts(
     rt = rt or await runtime()
     try:
         if rt.halts_poller is None:
-            rt.halts_poller = halts.HaltsPoller(
+            hp = halts.HaltsPoller(
                 fetch=fetch or halts.fetch_feed, ingest=_ingester(rt, halts.SOURCE)
             )
+            for item in await recent_ids(rt.engine, halts.SOURCE, now - timedelta(days=7)):
+                hp.seen.add(item)
+            rt.halts_poller = hp
         tickers = await watched_tickers(rt.engine)
         if not tickers:
             await _report(rt.engine, health.record_alive, halts.SOURCE)

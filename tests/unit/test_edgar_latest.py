@@ -80,7 +80,7 @@ def test_bad_entries_are_skipped_not_fatal() -> None:
 def test_one_filing_per_accession_subject_first() -> None:
     (filing,) = e.group_filings(e.parse_feed(_feed(FORM4_REPORTER, FORM4_ISSUER)))
     assert [p.role for p in filing.parties] == ["Issuer", "Reporting"]
-    assert filing.ciks == ["0000123456", "0001999999"]
+    assert filing.ciks == ["0000123456"]  # the issuer, not the insider who reported
     ev = e.normalize_filing(filing, NOW)
     assert ev.title == "Acme Widgets, Inc. filed 4"
     assert "Doe Jane (Reporting)" in (ev.body or "")
@@ -125,7 +125,7 @@ def test_cursor() -> None:
     c = e.FeedCursor()
     assert c.start(NOW) == NOW - timedelta(hours=1)
     c.resume_from = NOW - timedelta(minutes=30)
-    assert c.start(NOW) == NOW - timedelta(minutes=35)
+    assert c.start(NOW) == NOW - timedelta(minutes=60)  # 30 minutes of resume overlap
     c.resume_from = NOW - timedelta(days=3)
     assert c.start(NOW) == NOW - timedelta(hours=24)
     c.polled_at = NOW - timedelta(minutes=1)
@@ -150,9 +150,9 @@ class _Sink:
         self.events: list[NormalizedEvent] = []
         self.fail = fail
 
-    async def ingest(self, events: Sequence[NormalizedEvent]) -> int:
+    async def ingest(self, events: Sequence[NormalizedEvent]) -> set[str]:
         self.events.extend(events)
-        return 0 if self.fail else len(events)
+        return set() if self.fail else {ev.source_item_id for ev in events}
 
 
 def _minute(i: int) -> str:
@@ -202,3 +202,39 @@ async def test_a_failed_store_is_read_again() -> None:
     sink.fail = False
     second = await poller.poll({"0000123456"}, NOW)
     assert not second.failed and second.stored == 1
+
+
+def test_a_skipped_entry_does_not_end_paging() -> None:
+    bad = "<entry><title>no pattern here</title><updated>x</updated></entry>"
+    entries, raw = e.parse_page(_feed(bad, EIGHT_K))
+    assert len(entries) == 1 and raw == 2
+
+
+async def test_a_full_page_with_a_bad_entry_reads_the_next_page() -> None:
+    bad = "<entry><title>no pattern here</title><updated>x</updated></entry>"
+    many = [bad] + [
+        _entry("4", f"Filer {i}", f"{i:010d}", "Filer", f"{i:010d}-26-000001", updated=_minute(i))
+        for i in range(1, 150)
+    ]
+    feed = _Feed(many)
+    poller = e.EdgarPoller(fetch=feed.fetch, ingest=_Sink().ingest)
+    poller.cursor.polled_at = NOW - timedelta(hours=1)
+    await poller.poll(set(), NOW)
+    assert len(feed.urls) == 2
+
+
+async def test_a_filing_that_keeps_failing_is_given_up() -> None:
+    sink = _Sink(fail=True)
+    poller = e.EdgarPoller(fetch=_Feed([EIGHT_K]).fetch, ingest=sink.ingest)
+    results = [await poller.poll({"0000123456"}, NOW) for _ in range(3)]
+    assert [r.failed for r in results] == [True, True, False]
+    assert results[-1].given_up == ["0000123456-26-000001"]
+    assert poller.cursor.polled_at is not None  # the poll moves on
+    assert (await poller.poll({"0000123456"}, NOW)).fetched == 0
+
+
+async def test_a_watched_holder_filing_about_another_company_is_not_stored() -> None:
+    sink = _Sink()
+    poller = e.EdgarPoller(fetch=_Feed([FORM4_REPORTER, FORM4_ISSUER]).fetch, ingest=sink.ingest)
+    result = await poller.poll({"0001999999"}, NOW)  # watches the reporter, not the issuer
+    assert result.stored == 0 and sink.events == []

@@ -18,6 +18,9 @@ Only halts of watched tickers are stored.
 
 import logging
 import re
+
+# The stdlib XML parser is safe for these feeds: Python 3.13 bundles expat >= 2.6, which
+# limits entity expansion ("billion laughs"), and ElementTree never fetches external entities.
 import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -26,7 +29,7 @@ from datetime import UTC, datetime
 import httpx
 
 from finance.core.calendar import NEW_YORK, session
-from finance.ingest.adapters.edgar_latest import RecentIds
+from finance.ingest.adapters.edgar_latest import Attempts, RecentIds
 from finance.ingest.base import EventKind, NormalizedEvent
 
 log = logging.getLogger(__name__)
@@ -109,7 +112,9 @@ class Halt:
 
     @property
     def halt_id(self) -> str:
-        return f"{self.symbol}|{self.halted_at.isoformat()}|{self.reason}"
+        # Symbol and start time only: if Nasdaq updates a halt's reason code in place
+        # (T1 news pending -> T2 news released), it stays the same halt.
+        return f"{self.symbol}|{self.halted_at.isoformat()}"
 
     @property
     def resume_id(self) -> str | None:
@@ -117,7 +122,7 @@ class Halt:
 
 
 def parse_feed(data: bytes) -> list[Halt]:
-    root = ET.fromstring(data)  # noqa: S314 - see the import note
+    root = ET.fromstring(data)  # noqa: S314 - safe parser: see the comment on the import
     out: list[Halt] = []
     for item in root.iter("item"):
 
@@ -181,7 +186,9 @@ def normalize_halt(h: Halt, received_at: datetime) -> list[NormalizedEvent]:
             raw={**raw, "event": "halt"},
         )
     ]
-    if h.resumed_at is not None and h.resume_id is not None:
+    # Nasdaq posts a scheduled resumption time in advance: only once that time has passed
+    # has trading resumed.
+    if h.resumed_at is not None and h.resume_id is not None and h.resumed_at <= received_at:
         events.append(
             NormalizedEvent(
                 source=SOURCE,
@@ -218,7 +225,8 @@ async def fetch_feed(transport: httpx.AsyncBaseTransport | None = None) -> bytes
     return response.content
 
 
-Ingest = Callable[[Sequence[NormalizedEvent]], Awaitable[int]]
+# Stores events; returns the source_item_ids that went through (stored or already stored).
+Ingest = Callable[[Sequence[NormalizedEvent]], Awaitable[set[str]]]
 
 
 @dataclass
@@ -226,16 +234,26 @@ class HaltsPoller:
     fetch: Callable[[], Awaitable[bytes]]
     ingest: Ingest
     seen: RecentIds = field(default_factory=RecentIds)
+    attempts: Attempts = field(default_factory=Attempts)
 
     async def poll(self, watched_tickers: set[str], now: datetime) -> tuple[int, bool]:
-        """(events handed to the pipeline, whether all went through)."""
+        """(events handed to the pipeline, whether all went through or were given up).
+
+        An event that keeps failing is given up after a few polls, so it can't keep the
+        source from reporting life.
+        """
         halts = [h for h in parse_feed(await self.fetch()) if h.symbol in watched_tickers]
         events = [
             ev for h in halts for ev in normalize_halt(h, now) if ev.source_item_id not in self.seen
         ]
-        went_through = await self.ingest(events) if events else 0
-        ok = went_through == len(events)
-        if ok:
-            for ev in events:
+        went = await self.ingest(events) if events else set()
+        retry, given_up = self.attempts.failed(
+            ev.source_item_id for ev in events if ev.source_item_id not in went
+        )
+        self.attempts.succeeded(went)
+        for item in given_up:
+            log.error("halts: giving up on %s after repeated store failures", item)
+        for ev in events:
+            if ev.source_item_id not in retry:
                 self.seen.add(ev.source_item_id)
-        return len(events), ok
+        return len(events), not retry

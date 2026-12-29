@@ -102,12 +102,13 @@ def test_poll_due(moment: datetime, due: bool) -> None:
 
 
 class _Sink:
-    def __init__(self) -> None:
+    def __init__(self, fail: bool = False) -> None:
         self.events: list[NormalizedEvent] = []
+        self.fail = fail
 
-    async def ingest(self, events: Sequence[NormalizedEvent]) -> int:
+    async def ingest(self, events: Sequence[NormalizedEvent]) -> set[str]:
         self.events.extend(events)
-        return len(events)
+        return set() if self.fail else {ev.source_item_id for ev in events}
 
 
 async def test_poller_filters_watched_and_adds_the_resumption_later() -> None:
@@ -136,3 +137,25 @@ async def test_fetch_feed_uses_its_own_user_agent() -> None:
     body = await h.fetch_feed(httpx.MockTransport(handler))
     assert h.parse_feed(body)[0].symbol == "ACME"
     assert seen[0].headers["user-agent"] == "finance-platform halts poller"
+
+
+def test_a_scheduled_resumption_waits_until_its_time() -> None:
+    (halt,) = h.parse_feed(_feed(_item("ACME", "T1", resume_trade="11:30:00")))
+    assert [ev.raw["event"] for ev in h.normalize_halt(halt, NOW)] == ["halt"]
+    later = NOW.replace(minute=31)
+    assert [ev.raw["event"] for ev in h.normalize_halt(halt, later)] == ["halt", "resumption"]
+
+
+def test_a_changed_reason_code_is_the_same_halt() -> None:
+    (t1,) = h.parse_feed(_feed(_item("ACME", "T1")))
+    (t2,) = h.parse_feed(_feed(_item("ACME", "T2")))
+    assert t1.halt_id == t2.halt_id
+
+
+async def test_a_halt_that_keeps_failing_is_given_up() -> None:
+    async def fetch() -> bytes:
+        return _feed(_item("ACME", "T1"))
+
+    poller = h.HaltsPoller(fetch=fetch, ingest=_Sink(fail=True).ingest)
+    assert [(await poller.poll({"ACME"}, NOW))[1] for _ in range(3)] == [False, False, True]
+    assert await poller.poll({"ACME"}, NOW) == (0, True)

@@ -27,6 +27,9 @@ near-duplicates (dedupe treats differing entities as different stories).
 import html
 import logging
 import re
+
+# The stdlib XML parser is safe for these feeds: Python 3.13 bundles expat >= 2.6, which
+# limits entity expansion ("billion laughs"), and ElementTree never fetches external entities.
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -83,7 +86,10 @@ class Filing:
 
     @property
     def ciks(self) -> list[str]:
-        return list(dict.fromkeys(p.cik for p in self.parties))
+        """The companies the filing is about (filer, issuer, subject), not insiders or
+        holders filing about them: matching links these, and the watch filter uses them."""
+        subjects = [p.cik for p in self.parties if p.role in SUBJECT_ROLES]
+        return list(dict.fromkeys(subjects or [self.parties[0].cik]))
 
     @property
     def subject(self) -> Party:
@@ -103,10 +109,19 @@ def _accession(entry: ET.Element, summary: str) -> str | None:
 
 
 def parse_feed(data: bytes) -> list[FeedEntry]:
-    """Entries of one feed page, newest first. Malformed entries are skipped and logged."""
-    root = ET.fromstring(data)  # noqa: S314 - see the import note
+    return parse_page(data)[0]
+
+
+def parse_page(data: bytes) -> tuple[list[FeedEntry], int]:
+    """Entries of one feed page, newest first, and how many <entry> elements it had.
+
+    Malformed entries are skipped and logged; the raw count still tells whether the page
+    was full, so a skipped entry can't end the paging early.
+    """
+    root = ET.fromstring(data)  # noqa: S314 - safe parser: see the comment on the import
     out: list[FeedEntry] = []
-    for entry in root.iter(f"{_ATOM}entry"):
+    raw = list(root.iter(f"{_ATOM}entry"))
+    for entry in raw:
         try:
             title = (entry.findtext(f"{_ATOM}title") or "").strip()
             m = _TITLE.match(title)
@@ -131,7 +146,7 @@ def parse_feed(data: bytes) -> list[FeedEntry]:
             )
         except (ValueError, TypeError):
             log.warning("EDGAR feed: skipped an entry it couldn't read")
-    return out
+    return out, len(raw)
 
 
 def _role_rank(party: Party) -> int:
@@ -223,20 +238,54 @@ class RecentIds:
 class FeedCursor:
     """How far back a poll must read: to just before the last successful poll.
 
-    At start-up, to just before the last success recorded in source health, but never more
+    At start-up, from the source's last sign of life in source health, with a wider margin:
+    that time also moves when part of a poll stored and the rest failed, and a failing item
+    is retried for at most a few polls (`Attempts`), so 30 minutes covers it. Never more
     than `max_catchup` back (the feed is a recent window, not an archive).
     """
 
     resume_from: datetime | None = None
     polled_at: datetime | None = None
     overlap: timedelta = timedelta(minutes=5)
+    resume_overlap: timedelta = timedelta(minutes=30)
     max_catchup: timedelta = timedelta(hours=24)
     first_lookback: timedelta = timedelta(hours=1)
 
     def start(self, now: datetime) -> datetime:
-        base = self.polled_at or self.resume_from
-        begin = now - self.first_lookback if base is None else base - self.overlap
+        if self.polled_at is not None:
+            begin = self.polled_at - self.overlap
+        elif self.resume_from is not None:
+            begin = self.resume_from - self.resume_overlap
+        else:
+            begin = now - self.first_lookback
         return max(begin, now - self.max_catchup)
+
+
+class Attempts:
+    """Failed stores per id. After `limit` failed polls an item is given up (logged; the
+    pipeline already counted each failure against the source), so one bad item can't stall
+    a feed for days."""
+
+    def __init__(self, limit: int = 3) -> None:
+        self.limit = limit
+        self._counts: dict[str, int] = {}
+
+    def failed(self, ids: Iterable[str]) -> tuple[list[str], list[str]]:
+        """Record a failure for each id: (still to retry, given up)."""
+        retry: list[str] = []
+        given_up: list[str] = []
+        for item in ids:
+            self._counts[item] = self._counts.get(item, 0) + 1
+            if self._counts[item] >= self.limit:
+                given_up.append(item)
+                del self._counts[item]
+            else:
+                retry.append(item)
+        return retry, given_up
+
+    def succeeded(self, ids: Iterable[str]) -> None:
+        for item in ids:
+            self._counts.pop(item, None)
 
 
 @dataclass
@@ -245,10 +294,12 @@ class PollResult:
     stored: int = 0  # filings handed to the pipeline (watched companies, not seen before)
     complete: bool = True  # False when the feed outran MAX_PAGES (a possible gap)
     failed: bool = False  # some filings failed to store; the window is read again
+    given_up: list[str] = field(default_factory=list)  # failed too often: skipped
 
 
 Fetch = Callable[[str], Awaitable[bytes]]
-Ingest = Callable[[Sequence[NormalizedEvent]], Awaitable[int]]  # returns how many went through
+# Stores events; returns the source_item_ids that went through (stored or already stored).
+Ingest = Callable[[Sequence[NormalizedEvent]], Awaitable[set[str]]]
 
 
 @dataclass
@@ -259,6 +310,7 @@ class EdgarPoller:
     ingest: Ingest
     seen: RecentIds = field(default_factory=RecentIds)
     cursor: FeedCursor = field(default_factory=FeedCursor)
+    attempts: Attempts = field(default_factory=Attempts)
     max_pages: int = MAX_PAGES
 
     async def poll(self, watched_ciks: set[str], now: datetime) -> PollResult:
@@ -266,9 +318,9 @@ class EdgarPoller:
         entries: list[FeedEntry] = []
         complete = False
         for page in range(self.max_pages):
-            batch = parse_feed(await self.fetch(page_url(page)))
+            batch, raw_count = parse_page(await self.fetch(page_url(page)))
             entries.extend(batch)
-            if len(batch) < PAGE_SIZE or (batch and batch[-1].accepted_at < since):
+            if raw_count < PAGE_SIZE or (batch and batch[-1].accepted_at < since):
                 complete = True
                 break
         if not complete:
@@ -276,10 +328,17 @@ class EdgarPoller:
         filings = [f for f in group_filings(entries) if f.accession not in self.seen]
         wanted = [f for f in filings if watched_ciks.intersection(f.ciks)]
         events = [normalize_filing(f, now) for f in wanted]
-        went_through = await self.ingest(events) if events else 0
-        failed = went_through < len(events)
-        if not failed:
-            for f in filings:
+        went = await self.ingest(events) if events else set()
+        retry, given_up = self.attempts.failed(
+            ev.source_item_id for ev in events if ev.source_item_id not in went
+        )
+        self.attempts.succeeded(went)
+        for accession in given_up:
+            log.error("EDGAR: giving up on filing %s after repeated store failures", accession)
+        pending = set(retry)
+        for f in filings:
+            if f.accession not in pending:
                 self.seen.add(f.accession)
+        if not pending:
             self.cursor.polled_at = now
-        return PollResult(len(filings), len(events), complete, failed)
+        return PollResult(len(filings), len(events), complete, bool(pending), given_up)
