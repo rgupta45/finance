@@ -1305,3 +1305,22 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - Users are named by id: under row-level security there's no lookup by email without a new database function, which can come with the dashboard (C7).
   - `refresh sec|openfigi` runs the jobs by hand.
 - **Two-way door:** the mappings, thresholds and schedule are constants or settings; dropped rows can be added back by changing the mapping.
+
+### D-142: Alpaca ingestion: one `stream` container holds the keys; the news poll covers every watched stock
+- **Date:** 2026-12-29 · **Status:** Accepted · **Component:** C1
+- **Decision:**
+  - **Everything that talks to Alpaca runs in the `stream` container** (`python -m finance.ingest.stream`, 250 MB): the live news socket, the minute news poll and daily bars. It is the only container given `ALPACA_KEY` / `ALPACA_SECRET`; the job worker never sees them. The poll and bars run as loops in that process, not as queue jobs, so no second process needs the keys.
+  - **News arrives under one source name, `alpaca_news`, by both paths.** An Alpaca item has the same id however it comes, so the second copy is a no-op. So the **poll covers every watched stock every minute, streamed ones included**, as a safety net while the socket is down. The socket (D-108's 30 stocks, setting `alpaca.news_stream_max_symbols`) only makes the top stocks seconds-fast.
+  - **Which stocks are streamed:** `market.auto_watchlist()` shows no counts or owners (D-140), so until holdings arrive (1b, largest holdings first per D-108) the first 30 tickers in alphabetical order are streamed. The ranking is one replaceable function.
+  - **The poll cursor follows the last successful poll** (minus 5 minutes of overlap); at start-up, the newest stored item; never more than 24 hours back. Socket items don't move it, so news for polled-only stocks can't be skipped.
+  - **Daily bars** for watched listings are fetched after 18:00 New York on trading days (NYSE calendar; holidays and weekends skipped), for the last 5 trading days, and upserted; a missed day is filled by the next run, and a restart on a weekend fills the last session. Prices are stored **unadjusted** (`adj_close` NULL); splits and dividends come as corporate actions. Feed: setting `alpaca.bars_feed`, `iex` on the free plan.
+  - **Health, three sources** (`ingest/sources.py`):
+    - `alpaca_news` (the poll): any time, silent after 10 minutes, i.e. ten failed polls.
+    - `alpaca_news_stream` (the socket): 04:00–20:00 New York on trading days, silent after 5 minutes. It reports life every 2 minutes while connected.
+    - `alpaca_bars_daily`: any time, silent after 100 hours, which covers the longest market closure (Thursday close to Monday close over Good Friday) without a false alarm.
+    - A successful call that finds nothing counts as life (`health.record_alive`), so a quiet news day or an empty watch list isn't "silent".
+  - **Reconnects:** exponential backoff from 1 s up to 60 s, with jitter. Alpaca's "connection limit" error (406, e.g. the old container still connected during a deploy) waits 60 s; bad keys (402) wait 5 minutes.
+  - **Missing keys don't block a deploy.** The keys are optional in compose; without them the stream idles and records an error, and the silent-source alarm tells the owner.
+  - **Libraries:** httpx (BSD) for REST and `websockets` (BSD), not alpaca-py: alpaca-py's REST client is synchronous and its stream runs its own event loop, which doesn't fit our reconnect and health rules.
+- **Finding to check later:** Alpaca's docs show the news socket accepting a `*` wildcard (all news). The 30-stock cap in D-108 is a *price* stream limit. If the free plan allows the wildcard for news, the socket could carry every watched stock and the poll could slow down. This is not tried yet, because it would stream far more items than we watch.
+- **Two-way door:** the stream cap, the feed and the timings are settings or constants; moving the poll into the worker means giving the worker the keys.

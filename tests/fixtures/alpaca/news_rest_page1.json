@@ -1,0 +1,31 @@
+{
+  "news": [
+    {
+      "id": 41000002,
+      "headline": "Acme Robotics (NASDAQ: ACMR) to Acquire Widgetco for $2.1 Billion",
+      "author": "Benzinga Newsdesk",
+      "created_at": "2026-12-29T14:05:12Z",
+      "updated_at": "2026-12-29T14:05:13Z",
+      "summary": "Acme Robotics agreed to buy Widgetco in a deal valued at $2.1 billion, or $34.50 per share, a 27% premium.",
+      "content": "",
+      "url": "https://www.benzinga.com/news/26/12/41000002/acme-robotics-to-acquire-widgetco?utm_source=feed",
+      "images": [],
+      "symbols": ["ACMR", "WDGT"],
+      "source": "benzinga"
+    },
+    {
+      "id": 41000001,
+      "headline": "Widgetco Shares Halted",
+      "author": "Benzinga Newsdesk",
+      "created_at": "2026-12-29T14:01:00Z",
+      "updated_at": "2026-12-29T14:01:00Z",
+      "summary": "",
+      "content": "<p>Trading in <b>Widgetco</b> was halted pending news.</p>",
+      "url": "https://www.benzinga.com/news/26/12/41000001/widgetco-shares-halted",
+      "images": [],
+      "symbols": ["WDGT"],
+      "source": "benzinga"
+    }
+  ],
+  "next_page_token": "fixture-page-2"
+}

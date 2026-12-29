@@ -143,6 +143,16 @@ def on_items(state: HealthState, now: datetime, count: int, lags_ms: list[int]) 
     return _set_status(state, "ok", now) if state.status == "silent" else state
 
 
+def on_alive(state: HealthState, now: datetime) -> HealthState:
+    """The source answered (a poll succeeded, a stream is connected) but had nothing new.
+
+    Counts as a sign of life: silence means a broken feed, not a quiet news day or an
+    empty watch list. Item counts and lag are untouched.
+    """
+    state = replace(_roll(state, now), last_item_at=now)
+    return _set_status(state, "ok", now) if state.status == "silent" else state
+
+
 def on_error(state: HealthState, now: datetime, error: str) -> HealthState:
     state = _roll(state, now)
     return replace(
@@ -262,6 +272,16 @@ async def record_items(
     after = on_items(before, now, count, lags_ms)
     if before.status == "silent" and after.status == "ok":
         log.info("source %s is back: items are arriving again", source)
+    await store.save(after)
+
+
+async def record_alive(session: AsyncSession, source: str, now: datetime | None = None) -> None:
+    now = now or datetime.now(UTC)
+    store = HealthStore(session)
+    before = await store.load(source, now)
+    after = on_alive(before, now)
+    if before.status == "silent" and after.status == "ok":
+        log.info("source %s is back: it answers again", source)
     await store.save(after)
 
 
