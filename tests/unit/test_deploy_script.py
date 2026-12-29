@@ -174,6 +174,52 @@ def test_without_the_helper_it_falls_back_to_docker_login(env: dict[str, str]) -
     assert any(c.startswith("docker login") for c in calls(env))
 
 
+FAKE_DNF = r"""#!/usr/bin/env python3
+import os, sys
+state = os.environ["FAKE_STATE"]
+open(os.path.join(state, "calls.log"), "a").write("dnf " + " ".join(sys.argv[1:]) + "\n")
+if "install" in sys.argv and "amazon-ecr-credential-helper" in sys.argv:
+    helper = os.path.join(os.environ["FAKE_BIN"], os.environ["ECR_CREDENTIAL_HELPER"])
+    open(helper, "w").write("#!/bin/sh\nexit 0\n")
+    os.chmod(helper, 0o755)
+"""
+
+
+def test_a_missing_helper_is_installed_instead_of_storing_a_password(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    bin_ = Path(env["PATH"].split(":")[0])
+    _exe(bin_ / "dnf", FAKE_DNF)
+    config = Path(env["DOCKER_CONFIG"]) / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"auths": {REGISTRY: {"auth": "c3RvcmVkLXRva2Vu"}}}))
+    result = run(
+        env, NEW, ECR_CREDENTIAL_HELPER="docker-credential-test-helper", FAKE_BIN=str(bin_)
+    )
+    assert result.returncode == 0, result.stderr
+    assert "dnf install -y -q amazon-ecr-credential-helper" in calls(env)
+    # The stored password from the earlier fallback login is gone.
+    assert json.loads(config.read_text()) == {"credHelpers": {REGISTRY: "ecr-login"}}
+    assert not any(c.startswith("docker login") for c in calls(env))
+
+
+def test_deploy_output_never_names_the_domain(env: dict[str, str]) -> None:
+    result = run(env, NEW)  # the fake curl fails, so the certificate warning is printed
+    assert result.returncode == 0, result.stderr
+    assert "no valid certificate" in result.stderr
+    assert "example.test" not in result.stdout + result.stderr
+
+
+def test_no_script_logs_the_domain() -> None:
+    """Deploy output is copied into the public Actions log; the name stays out (D-137)."""
+    import re
+
+    pattern = re.compile(r"\b(log|echo|printf|die)\b.*\$\{?DOMAIN\b")
+    for script in sorted((REPO / "deploy" / "scripts").glob("*.sh")):
+        for n, line in enumerate(script.read_text().splitlines(), 1):
+            assert not pattern.search(line), f"{script.name}:{n} prints the domain"
+
+
 def test_failed_deploy_rolls_back_and_cleans_up_the_failed_image(env: dict[str, str]) -> None:
     result = run(env, NEW, IMAGE_TAG="broken")
     assert result.returncode == 1
