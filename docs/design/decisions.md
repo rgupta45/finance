@@ -1260,3 +1260,17 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **Alerts:** AWS emails at 50%, 75% and 90% of the limit and when the month is forecast to go over, plus a text message at 90%. The $35 budget alerts from D-126 stay as they are.
 - **Unchanged from D-127:** "advanced features" (which can't be undone) stay off. On demand vs the 1-year plan is still decided at go-live.
 - **Two-way door:** the limit and the cost controls can be changed at any time in the billing settings. The Paid plan itself is a one-way step, but going back to the Free plan would only bring back its restrictions.
+
+### D-140: Ingestion core: what 1a.1a built beyond the LLD (watch list early, sources alarm, health columns)
+- **Date:** 2026-12-29 · **Status:** Accepted · **Component:** C1, C2
+- **Agreed with the owner when milestone 1a.1 started:**
+  - **The watch list table comes now**, not with holdings in 1b. `portfolio.watchlist` (private per user, row-level security) feeds `market.auto_watchlist()`, which returns the listings anyone watches as ids only, so the stream process never learns who watches what (D-022). Holdings join that list in 1b.
+  - **The silent-source alarm is recorded, logged and pinged out.** A job runs every minute, stores each source's status in `events.source_health` and pings a fourth healthchecks.io check, `healthchecks_sources_url`: success while no source is silent, `/fail` while any is. healthchecks.io emails the owner; phone delivery comes with alerting (1a.3). The URL is optional: without it, health is still judged and stored.
+  - **Two new secrets for the next PRs:** `openfigi_key` (company master, 1a.1b) and `sec_contact_email` (the project email, sent to the SEC as its required contact, 1a.1d). The owner stores them with `put-secret.sh`.
+- **Shapes the LLD left open:**
+  - `events.source_health` gains `window_start` (one-hour tumbling counters), `lag_baseline_ms` (slowly moving usual lag, so "slow" means slow for that source) and `status_since`. Silence counts only inside a source's active window (regular hours, extended hours, weekdays or always), from the later of the last item and the window's opening, so overnight quiet doesn't trip the alarm at 09:30.
+  - `events.event_cluster` gains `company_id`, `last_received_at` and `sources`; `events.event_company` records how each link was made (`ticker`, `cik`, `alias`, `trigram`, `user`).
+  - Company names are matched with PostgreSQL's `pg_trgm` extension (trusted, part of PostgreSQL). Trigram matches go to review unless the owner lowers `ingest.match_link_threshold` (D-027).
+  - Deduplication: a different figure of the same kind (money, percent, count, per share) or a different named company means a different story, whatever the text similarity; a copy that only adds figures is an update. Texts under 12 words never merge on similarity, and on an exact match only if their links also match.
+  - `ref.xbrl_concept_map` (D-134) moves to milestone 1a.2, where it is first used.
+- **Two-way door:** the thresholds are settings or constants in one module each, and the columns are additions.

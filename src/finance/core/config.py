@@ -32,6 +32,9 @@ class AppConfig(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     llm_timeout_s: float = 20.0  # LLD 10.1
     llm_max_retries: int = 2
+    # healthchecks.io check for the silent-source alarm (D-126, D-140). Optional: without
+    # it, source health is still judged, stored and logged, just not pinged out.
+    healthchecks_sources_url: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_json: bool = True
 

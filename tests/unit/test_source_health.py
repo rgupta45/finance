@@ -1,0 +1,139 @@
+"""Source health state machine (LLD 7.2) and the healthchecks ping."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from finance.core.logging import configure_logging
+from finance.ingest import health as h
+from finance.ingest.base import HeartbeatRule
+from finance.jobs.source_health import ping_healthchecks
+
+# Tuesday 2026-12-29: regular session 14:30-21:00 UTC.
+OPEN = datetime(2026, 12, 29, 14, 30, tzinfo=UTC)
+LONG_AGO = OPEN - timedelta(days=3)
+RULE = HeartbeatRule(max_silence_s=600, window="regular")
+
+
+def _state(**kw: Any) -> h.HealthState:
+    return replace(h.HealthState.new("s", OPEN), **kw)
+
+
+def test_quiet_overnight_isnt_silent_at_the_open() -> None:
+    st = _state(last_item_at=OPEN - timedelta(hours=17))
+    assert h.judge(st, RULE, OPEN + timedelta(minutes=1), LONG_AGO)[0] == "ok"
+    status, reason = h.judge(st, RULE, OPEN + timedelta(minutes=11), LONG_AGO)
+    assert status == "silent" and "limit 600s" in reason
+
+
+def test_outside_the_window_nothing_is_silent() -> None:
+    st = _state(last_item_at=LONG_AGO)
+    assert h.judge(st, RULE, datetime(2026, 12, 29, 22, 0, tzinfo=UTC), LONG_AGO)[0] == "ok"
+    assert h.judge(st, RULE, datetime(2027, 1, 2, 15, 0, tzinfo=UTC), LONG_AGO)[0] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("window", "moment", "active"),
+    [
+        ("always", datetime(2027, 1, 2, 3, 0, tzinfo=UTC), True),
+        ("weekdays", datetime(2026, 12, 25, 15, 0, tzinfo=UTC), True),  # holiday, still a weekday
+        ("weekdays", datetime(2027, 1, 2, 15, 0, tzinfo=UTC), False),
+        ("extended", datetime(2026, 12, 29, 10, 0, tzinfo=UTC), True),  # 05:00 New York
+        ("extended", datetime(2026, 12, 29, 8, 0, tzinfo=UTC), False),
+        ("regular", datetime(2026, 12, 29, 10, 0, tzinfo=UTC), False),
+    ],
+)
+def test_windows(window: str, moment: datetime, active: bool) -> None:
+    rule = HeartbeatRule(max_silence_s=60, window=window)  # type: ignore[arg-type]
+    assert (h.window_open(rule, moment) is not None) is active
+
+
+def test_a_source_that_never_reported_counts_from_process_start() -> None:
+    st = _state()
+    now = OPEN + timedelta(hours=1)
+    assert h.judge(st, RULE, now, started_at=now - timedelta(minutes=5))[0] == "ok"
+    assert h.judge(st, RULE, now, started_at=LONG_AGO)[0] == "silent"
+
+
+def test_silent_then_an_item_makes_it_ok_at_once() -> None:
+    st, change = h.evaluate(_state(), RULE, OPEN + timedelta(minutes=20), LONG_AGO)
+    assert (
+        st.status == "silent"
+        and change is not None
+        and (change.old, change.new)
+        == (
+            "ok",
+            "silent",
+        )
+    )
+    back = h.on_items(st, OPEN + timedelta(minutes=21), 1, [])
+    assert back.status == "ok" and back.items_1h == 1
+    assert back.status_since == OPEN + timedelta(minutes=21)
+
+
+def test_errors_degrade_only_with_enough_attempts() -> None:
+    now = OPEN + timedelta(minutes=5)
+    st = _state(last_item_at=now)
+    for _ in range(4):
+        st = h.on_error(st, now, "boom")
+    assert h.judge(st, RULE, now)[0] == "ok"  # 4 errors: too few attempts to judge
+    st = h.on_error(st, now, "boom")
+    assert h.judge(st, RULE, now)[0] == "degraded"
+    st = h.on_items(st, now, 100, [])
+    assert h.judge(st, RULE, now)[0] == "ok"  # 5 of 105 is under 20%
+
+
+def test_lag_baseline_and_degraded_on_slow() -> None:
+    st = _state(last_item_at=OPEN)
+    st = h.on_items(st, OPEN + timedelta(minutes=1), 3, [1000, 2000, 3000])
+    assert st.p50_lag_ms == 2000
+    st = h.on_items(st, OPEN + timedelta(minutes=2), 1, [4000])
+    assert st.p50_lag_ms == 2500  # count-weighted
+    # The window closes: its median becomes the baseline.
+    st = h.on_items(st, OPEN + timedelta(minutes=61), 1, [7000])
+    assert (st.lag_baseline_ms, st.p50_lag_ms, st.items_1h) == (2500, 7000, 1)
+    assert h.judge(st, RULE, OPEN + timedelta(minutes=61))[0] == "ok"  # 7000 < 3 x 2500
+    st = h.on_items(st, OPEN + timedelta(minutes=62), 1, [30000])
+    assert h.judge(st, RULE, OPEN + timedelta(minutes=62))[0] == "degraded"
+
+
+def test_error_text_is_redacted_and_truncated() -> None:
+    st = h.on_error(_state(), OPEN, "GET https://api.x/q?apikey=SECRET123 failed " + "x" * 900)
+    assert st.last_error is not None
+    assert "SECRET123" not in st.last_error
+    assert len(st.last_error) == h.ERROR_TEXT_MAX
+
+
+def test_register_source_rejects_conflicts() -> None:
+    h.register_source("unit-test-src", RULE)
+    h.register_source("unit-test-src", RULE)
+    with pytest.raises(ValueError, match="different rules"):
+        h.register_source("unit-test-src", HeartbeatRule(max_silence_s=5))
+
+
+async def test_ping_ok_and_fail() -> None:
+    seen: list[tuple[str, bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), request.content))
+        return httpx.Response(200)
+
+    t = httpx.MockTransport(handler)
+    assert await ping_healthchecks("https://hc.example/abc", [], t)
+    assert await ping_healthchecks("https://hc.example/abc", ["alpaca", "edgar"], t)
+    assert seen == [
+        ("https://hc.example/abc", b"all sources ok"),
+        ("https://hc.example/abc/fail", b"silent: alpaca, edgar"),
+    ]
+
+
+async def test_ping_failure_is_logged_without_the_url(capsys: pytest.CaptureFixture[str]) -> None:
+    configure_logging("INFO", json_output=False)  # what the worker runs with
+    t = httpx.MockTransport(lambda r: httpx.Response(500))
+    assert not await ping_healthchecks("https://hc.example/secret-uuid", [], t)
+    out = capsys.readouterr().out
+    assert "secret-uuid" not in out
+    assert "HTTPStatusError" in out

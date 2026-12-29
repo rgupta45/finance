@@ -14,12 +14,14 @@ dependencies = [
     "cryptography>=44",
     "anthropic>=2.24,<3",
     "procrastinate>=3.12,<3.13",  # schema vendored in migrations/sql; an upgrade needs a migration
+    "datasketch>=1.6",
+    "exchange-calendars>=4.8",
+    "httpx>=0.28",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8",
-    "httpx>=0.28",
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4",
@@ -59,3 +61,9 @@ python_version = "3.13"
 strict = true
 mypy_path = "src"
 packages = ["finance"]
+
+# Libraries without type information. Their use is small and wrapped (core/calendar.py,
+# ingest/dedupe.py), so the wrappers carry the types.
+[[tool.mypy.overrides]]
+module = ["datasketch", "datasketch.*", "exchange_calendars", "exchange_calendars.*", "pandas", "pandas.*"]
+ignore_missing_imports = true

@@ -60,6 +60,8 @@ services:
       APP_ENV: prod
       MASTER_KEK: ${MASTER_KEK:?missing in /run/finance/app.env}
       BLIND_INDEX_KEY: ${BLIND_INDEX_KEY:?missing in /run/finance/app.env}
+      # Optional: without it the source-health job only logs (jobs/source_health.py).
+      HEALTHCHECKS_SOURCES_URL: ${HEALTHCHECKS_SOURCES_URL:-}
     logging: *logging
 
   # HTTPS for the DuckDNS subdomain. Certificates come from Let's Encrypt via the HTTP-01 /
