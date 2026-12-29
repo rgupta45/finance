@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from finance.ingest.adapters.finnhub import from_finnhub_symbol
+from finance.ingest.normalize import canonical_ticker
 from finance.ingest.watchlist import WatchedListing
 
 SOURCE = "finnhub_earnings"
@@ -83,7 +84,7 @@ def parse_calendar(
     """Finnhub calendar entries for watched listings, cleaned. Bad entries are skipped."""
     ids: dict[str, list[UUID]] = {}
     for listing in listings:
-        ids.setdefault(listing.ticker.upper(), []).append(listing.listing_id)
+        ids.setdefault(canonical_ticker(listing.ticker), []).append(listing.listing_id)
     out: dict[tuple[UUID, int, int], EarningsRow] = {}
     for item in items:
         targets = ids.get(from_finnhub_symbol(str(item.get("symbol") or "")))

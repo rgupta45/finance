@@ -57,7 +57,7 @@ def normalize_news(item: RawItem) -> list[NormalizedEvent]:
     body = str(p.get("summary") or "").strip()
     if not body and p.get("content"):
         body = " ".join(_TAGS.sub(" ", str(p["content"])).split())
-    # Back to the SEC form our listings use (BRK.B -> BRK-B), so tickers match.
+    # The form our listings use (canonical_ticker), so tickers match.
     symbols = [from_alpaca_symbol(str(s)) for s in p.get("symbols") or [] if str(s).strip()]
     published = _when(p.get("created_at"))
     if published is not None and published > item.received_at:

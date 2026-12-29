@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 
 from finance.core.errors import ConfigError
-from finance.ingest.normalize import normalize_text
+from finance.ingest.normalize import canonical_ticker, normalize_text
 
 URL = "https://www.sec.gov/files/company_tickers_exchange.json"
 TIMEOUT_S = 30.0
@@ -68,7 +68,7 @@ class ParseResult:
 
 
 def normalize_ticker(ticker: str) -> str:
-    return ticker.strip().upper().replace("-", ".").replace("/", ".")
+    return canonical_ticker(ticker)
 
 
 def cik10(value: object) -> str:

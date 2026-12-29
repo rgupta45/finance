@@ -23,7 +23,7 @@ from pydantic import SecretStr
 from finance.core.settings import REGISTRY, Scope, SettingDef
 from finance.ingest.base import EventKind, NormalizedEvent, RawItem
 from finance.ingest.loops import SourceError
-from finance.ingest.normalize import extract_numbers
+from finance.ingest.normalize import canonical_ticker, extract_numbers
 
 log = logging.getLogger(__name__)
 
@@ -64,12 +64,12 @@ class FinnhubRateLimited(FinnhubError):
 
 
 def finnhub_symbol(ticker: str) -> str:
-    """Finnhub writes share classes with a dot (BRK.B); SEC lists use a dash (BRK-B)."""
-    return ticker.strip().upper().replace("-", ".")
+    """Finnhub writes share classes with a dot (BRK.B), our stored form too."""
+    return canonical_ticker(ticker)
 
 
 def from_finnhub_symbol(symbol: str) -> str:
-    return symbol.strip().upper().replace(".", "-")
+    return canonical_ticker(symbol)
 
 
 class FinnhubClient:

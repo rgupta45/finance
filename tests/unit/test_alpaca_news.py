@@ -196,10 +196,10 @@ async def test_daily_bars_request() -> None:
     assert (params["timeframe"], params["feed"], params["adjustment"]) == ("1Day", "iex", "raw")
 
 
-def test_share_class_symbols_come_back_in_sec_form() -> None:
+def test_share_class_symbols_come_back_in_stored_form() -> None:
     payload = {"id": 9, "headline": "Berkshire news", "symbols": ["BRK.B", "aapl"]}
     (ev,) = normalize_news(_raw(payload))
-    assert ev.tickers == ["BRK-B", "AAPL"]  # as ref.listing stores them, so matching links
+    assert ev.tickers == ["BRK.B", "AAPL"]  # as ref.listing stores them, so matching links
 
 
 async def test_news_raises_instead_of_returning_a_partial_window() -> None:
