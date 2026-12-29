@@ -25,3 +25,14 @@ SOURCE_RULES: dict[str, HeartbeatRule] = {
 
 # Company master (1a.1b): the SEC ticker list, refreshed daily.
 SOURCE_RULES["sec_tickers"] = HeartbeatRule(max_silence_s=26 * 3600, window="always")
+
+# Finnhub and the press wires (1a.1d-2, D-144). Polls report life after every successful
+# read, so "silent" means the reads keep failing, not that there was no news.
+# Finnhub company news, every minute around the clock: ten failed polls in a row.
+SOURCE_RULES["finnhub_news"] = HeartbeatRule(max_silence_s=600, window="always")
+# The earnings calendar, read every 15 minutes: eight failed reads, two hours.
+SOURCE_RULES["finnhub_earnings"] = HeartbeatRule(max_silence_s=2 * 3600, window="always")
+# Press wires, read every minute. Judged on weekdays only (releases are a weekday
+# business); 30 minutes of failed reads is an outage, shorter blips are not.
+for _wire in ("press_globenewswire", "press_prnewswire", "press_businesswire"):
+    SOURCE_RULES[_wire] = HeartbeatRule(max_silence_s=1800, window="weekdays")

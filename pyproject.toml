@@ -18,6 +18,7 @@ dependencies = [
     "exchange-calendars>=4.8",
     "httpx>=0.28",
     "websockets>=14",
+    "feedparser>=6.0",
 ]
 
 [dependency-groups]
@@ -66,5 +67,5 @@ packages = ["finance"]
 # Libraries without type information. Their use is small and wrapped (core/calendar.py,
 # ingest/dedupe.py), so the wrappers carry the types.
 [[tool.mypy.overrides]]
-module = ["datasketch", "datasketch.*", "exchange_calendars", "exchange_calendars.*", "pandas", "pandas.*"]
+module = ["datasketch", "datasketch.*", "exchange_calendars", "exchange_calendars.*", "pandas", "pandas.*", "feedparser", "feedparser.*"]
 ignore_missing_imports = true

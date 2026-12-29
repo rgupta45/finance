@@ -42,6 +42,8 @@ class AppConfig(BaseSettings):
     # Alpaca market data (news, prices). Only the stream container gets them (D-142).
     alpaca_key: SecretStr | None = None
     alpaca_secret: SecretStr | None = None
+    # Finnhub company news and earnings calendar (D-133, D-144). Stream container only.
+    finnhub_key: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_json: bool = True
 
@@ -51,6 +53,7 @@ class AppConfig(BaseSettings):
         "openfigi_key",
         "alpaca_key",
         "alpaca_secret",
+        "finnhub_key",
         mode="before",
     )
     @classmethod
