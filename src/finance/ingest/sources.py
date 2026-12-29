@@ -26,6 +26,14 @@ SOURCE_RULES: dict[str, HeartbeatRule] = {
 # Company master (1a.1b): the SEC ticker list, refreshed daily.
 SOURCE_RULES["sec_tickers"] = HeartbeatRule(max_silence_s=26 * 3600, window="always")
 
+# SEC filings and trading halts (1a.1d, D-143). Both report life after every successful
+# poll, so silence means a broken feed. EDGAR is polled every minute 06:00-22:00 New York
+# on weekdays and every 10 minutes otherwise: 30 minutes is three missed off-hours polls.
+SOURCE_RULES["sec_edgar"] = HeartbeatRule(max_silence_s=1800, window="always")
+# Halts are polled every minute from 04:00 to 20:00 on trading days: ten missed polls
+# while markets trade is an outage. Off-hours polls are extra coverage, not judged.
+SOURCE_RULES["nasdaq_halts"] = HeartbeatRule(max_silence_s=600, window="extended")
+
 # Finnhub and the press wires (1a.1d-2, D-144). Polls report life after every successful
 # read, so "silent" means the reads keep failing, not that there was no news.
 # Finnhub company news, every minute around the clock: ten failed polls in a row.

@@ -1327,6 +1327,19 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
 - **Finding to check later:** Alpaca's docs show the news socket accepting a `*` wildcard (all news). The 30-stock cap in D-108 is a *price* stream limit. If the free plan allows the wildcard for news, the socket could carry every watched stock and the poll could slow down. This is not tried yet, because it would stream far more items than we watch.
 - **Two-way door:** the stream cap, the feed and the timings are settings or constants; moving the poll into the worker means giving the worker the keys.
 
+### D-143: SEC filings from EDGAR's latest-filings feed; halts from Nasdaq Trader; both polled by the worker (amends D-121 for polling)
+- **Date:** 2026-12-29 · **Status:** Accepted · **Component:** C1
+- **Decision:**
+  - **Filings come from EDGAR's "current filings" Atom feed**, read directly with our SEC client (the contact-email User-Agent, at most 10 requests a second). One request a minute covers every company, newest first; polling each watched company through edgartools would cost one request per company per minute. edgartools stays the client for filing *contents* (XBRL in 1a.2, Form 4 details, 13D/G and Exhibit 21 for C10), so D-121 still holds there.
+  - **Every form a watched company files is stored**, not only 8-K and Form 4: 10-Q, 10-K, S-1, 13D/G and the rest are cheap to keep, and C3 decides what matters. A filing that appears more than once in the feed (a Form 4 for the issuer and for the insider, a 13D for the subject and the filer) is one event whose CIKs list every party, the company it is about first, so matching links it by CIK. 8-K items come from the feed's summary.
+  - **Paging:** each poll reads back to five minutes before the last successful poll (after a restart, the last success in source health, at most 24 hours back), at most 10 pages (1,000 entries). A busier stretch is logged and counted as a source error, because filings may be missing.
+  - **Halts come from Nasdaq Trader's halts RSS**, which names the venue of each halt and covers US listings on every market, NYSE included; **to confirm during the soak run** that NYSE-listed halts appear (the overnight feed seen on 2026-12-29 held Nasdaq halts only). If they don't, NYSE's halts feed is added as a second source. Each halt and each resumption is its own event; a re-halt the same day is a new one. Reason codes are stored and spelled out.
+  - **Only watched companies' filings and halts are stored.**
+  - **Distinct filings and halts never merge as duplicates.** Each event names its own id as an entity (`SEC:<accession>`, `HALT:<id>`), and dedupe treats differing entities as different stories (D-140). Halts also have no link, so the short-text rule keeps them apart.
+  - **Both run in the job worker** as minute tasks on the `poll` queue: neither needs a key, and the worker already has the SEC contact email. A lock per task stops a slow poll overlapping the next.
+  - **Schedules and alarms.** EDGAR is polled every minute while it accepts filings (06:00–22:00 New York, weekdays) and every 10 minutes otherwise; silent after 30 minutes at any hour. Halts are polled every minute from 04:00 to 20:00 on trading days and every 10 minutes otherwise (corporate-action halts are posted in the evening); silent after 10 minutes, judged only in those trading hours. Both report life after every successful poll, so a quiet day never raises the alarm.
+- **Two-way door:** the feed readers are one module each; schedules and limits are constants.
+
 ### D-144: Finnhub news and earnings calendar, press-release wires and first-reporter stats, all in the `stream` process
 - **Date:** 2026-12-29 · **Status:** Accepted · **Component:** C1
 - **Decision:**
