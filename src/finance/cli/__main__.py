@@ -84,7 +84,8 @@ async def run(args: argparse.Namespace) -> int:
         if args.action == "list":
             rows = await watch.listing(args.user)
             for row in rows:
-                print(f"{row.ticker:<8} {row.exchange:<5} {row.company}")
+                note = "  (listing closed: remove and re-add)" if row.closed else ""
+                print(f"{row.ticker:<8} {row.exchange:<5} {row.company}{note}")
             print(f"{len(rows)} watched")
         elif args.action == "add":
             n = await watch.add(args.user, args.tickers, args.exchange)

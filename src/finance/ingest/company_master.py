@@ -192,6 +192,15 @@ async def load_held(
     return by_cik, held
 
 
+async def _watched_among(session: AsyncSession, listing_ids: Sequence[UUID]) -> int:
+    """How many of these listings someone watches (ids only, through auto_watchlist)."""
+    result = await session.execute(
+        text("SELECT count(*) FROM market.auto_watchlist() w WHERE w.listing_id = ANY(:i)"),
+        {"i": list(listing_ids)},
+    )
+    return int(result.scalar_one())
+
+
 async def _upsert_aliases(
     session: AsyncSession, aliases: Sequence[tuple[UUID, str, float]], source: str
 ) -> None:
@@ -269,6 +278,9 @@ async def apply_sync(
             ),
             {"i": plan.close, "d": today},
         )
+        watched_closed = await _watched_among(session, plan.close)
+    else:
+        watched_closed = 0
     if plan.open:
         await session.execute(
             text(
@@ -293,6 +305,14 @@ async def apply_sync(
     await _upsert_aliases(session, plan.aliases, "sec")
     counts = plan.counts()
     counts["listings"] = sum(1 for x in listings if x.mic in mics)
+    counts["watched_closed"] = watched_closed
+    if watched_closed:
+        # The refresh has no user scope, so it can't move users' watch-list rows (RLS);
+        # they keep pointing at the closed listing until re-added (D-141).
+        log.warning(
+            "%d watched listing(s) closed by the SEC refresh; owners must re-add them",
+            watched_closed,
+        )
     return counts
 
 

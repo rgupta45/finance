@@ -206,3 +206,19 @@ async def test_ambiguous_ticker_needs_an_exchange(rw: AsyncEngine) -> None:
     with pytest.raises(watch.WatchError, match="several exchanges"):
         await watch.add(a, [t], engine=rw)
     assert await watch.add(a, [t], exchange=m2, engine=rw) == 1
+
+
+async def test_closed_watched_listings_are_flagged_and_removable(rw: AsyncEngine) -> None:
+    mic, cik, t = _mic(), _cik(), _letters(5)
+    name = f"Movco {_letters(4)} Inc"
+    await _sync(rw, [SecListing(cik, name, t, mic)], mic, D1)
+    a, _ = await _two_users(rw)
+    assert await watch.add(a, [t], engine=rw) == 1
+    # The company delists: the refresh reports the watched listing it closed.
+    gone = await _sync(rw, [], mic, D2)
+    assert (gone["closed"], gone["watched_closed"]) == (1, 1)
+    (row,) = await watch.listing(a, engine=rw)
+    assert row.closed
+    # Removing works on the closed listing, by ticker.
+    assert await watch.remove(a, [t.lower()], engine=rw) == 1
+    assert await watch.listing(a, engine=rw) == []

@@ -1291,6 +1291,7 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - Renames keep the old aliases, because old names still appear in news.
   - FIGIs are closed only when every listing of the company was looked up successfully.
   - Nothing is deleted.
+- **Watched listings that close:** the refresh runs without a user scope, so row-level security stops it from moving users' watch-list rows onto a new listing. It counts and logs them instead (`watched_closed`); `watch list` marks them "listing closed", and `watch remove` works on closed listings. **Follow-up:** a migration with a narrow SECURITY DEFINER function that moves watch-list rows from a closed listing to the company's new one (same ticker, new exchange), run by the refresh.
 - **Safety guard:** a refresh that would keep fewer than `ref.sec_min_keep_ratio` (90%) of the listings we hold is refused and counted as a source error, instead of delisting half the market after a truncated download. The SEC refresh is a monitored source (`sec_tickers`, silent after 26 hours).
 - **Tickers** use the dot form for share classes ("BRK.B"), as Alpaca and cashtags do; the SEC's "BRK-B" is converted.
 - **Alias confidence:**
