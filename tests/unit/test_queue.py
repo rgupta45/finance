@@ -40,5 +40,6 @@ async def test_worker_runs_ping() -> None:
     with app.replace_connector(connector):
         await defer(ping, note="x")
         await app.run_worker_async(queues=["fast"], wait=False)
-        (job,) = connector.jobs.values()
+        # The worker also defers periodic tasks (ops.source_health); look at the ping only.
+        (job,) = [j for j in connector.jobs.values() if j["task_name"] == "ops.ping"]
         assert job["status"] == "succeeded"

@@ -22,7 +22,7 @@ ALLOWED=(
   anthropic_api_key alpaca_key alpaca_secret finnhub_key fred_key x_bearer
   bluesky_app_password restic_password r2_access_key_id r2_secret_access_key
   r2_bucket_url healthchecks_backup_url healthchecks_heartbeat_url healthchecks_restore_url
-  duckdns_token domain
+  healthchecks_sources_url openfigi_key sec_contact_email duckdns_token domain
 )
 # Values this script can generate, and how.
 generate() {

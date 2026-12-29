@@ -8,7 +8,7 @@ file (git-ignored); in production the server loads them from AWS Parameter Store
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,8 +32,17 @@ class AppConfig(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     llm_timeout_s: float = 20.0  # LLD 10.1
     llm_max_retries: int = 2
+    # healthchecks.io check for the silent-source alarm (D-126, D-140). Optional: without
+    # it, source health is still judged, stored and logged, just not pinged out.
+    healthchecks_sources_url: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_json: bool = True
+
+    @field_validator("healthchecks_sources_url", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        # Compose passes an unset optional secret as "" (`${VAR:-}`): treat it as absent.
+        return None if value == "" else value
 
 
 @lru_cache
