@@ -217,6 +217,11 @@ class RoundRobin:
         self.position = (self.position + take) % len(ordered)
         return picked
 
+    def give_back(self, count: int) -> None:
+        """Hand the last `count` picked symbols back, so they come first next time."""
+        if self._last and count > 0:
+            self.position = (self.position - min(count, len(self._last))) % len(self._last)
+
 
 def news_window(now: datetime) -> tuple[date, date]:
     """Finnhub's `from`/`to` are whole UTC days: yesterday and today cover the last 24 h."""

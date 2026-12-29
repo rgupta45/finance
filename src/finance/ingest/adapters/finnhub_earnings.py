@@ -12,7 +12,7 @@ never writes a new row.
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -25,8 +25,10 @@ from finance.ingest.watchlist import WatchedListing
 SOURCE = "finnhub_earnings"
 HOURS = frozenset({"bmo", "amc", "dmh"})
 DAYS_BACK = 7  # actuals arrive after the release: keep re-reading the past week
-_EPS = Decimal("0.000001")  # NUMERIC(18, 6)
-_REVENUE = Decimal("0.01")  # NUMERIC(24, 2)
+# Column steps and limits: NUMERIC(18, 6) and NUMERIC(24, 2). A value outside them is
+# stored as unknown rather than failing the whole calendar.
+_EPS, _EPS_LIMIT = Decimal("0.000001"), Decimal(10) ** 12
+_REVENUE, _REVENUE_LIMIT = Decimal("0.01"), Decimal(10) ** 22
 
 
 @dataclass(frozen=True)
@@ -42,14 +44,17 @@ class EarningsRow:
     revenue_actual: Decimal | None
 
 
-def _dec(value: Any, step: Decimal) -> Decimal | None:
+def _dec(value: Any, step: Decimal, limit: Decimal) -> Decimal | None:
+    """`value` rounded to the column's step; None if unreadable or too big for the column."""
     if value is None or isinstance(value, bool):
         return None
     try:
         d = Decimal(str(value))
-    except InvalidOperation:
+        if not d.is_finite() or abs(d) >= limit:
+            return None
+        return d.quantize(step)
+    except ArithmeticError:  # InvalidOperation, Overflow
         return None
-    return d.quantize(step) if d.is_finite() else None
 
 
 def _int(value: Any) -> int | None:
@@ -94,10 +99,10 @@ def parse_calendar(
                 fiscal_quarter=quarter,
                 report_date=_date(item.get("date")),
                 report_hour=hour if hour in HOURS else "",
-                eps_estimate=_dec(item.get("epsEstimate"), _EPS),
-                revenue_estimate=_dec(item.get("revenueEstimate"), _REVENUE),
-                eps_actual=_dec(item.get("epsActual"), _EPS),
-                revenue_actual=_dec(item.get("revenueActual"), _REVENUE),
+                eps_estimate=_dec(item.get("epsEstimate"), _EPS, _EPS_LIMIT),
+                revenue_estimate=_dec(item.get("revenueEstimate"), _REVENUE, _REVENUE_LIMIT),
+                eps_actual=_dec(item.get("epsActual"), _EPS, _EPS_LIMIT),
+                revenue_actual=_dec(item.get("revenueActual"), _REVENUE, _REVENUE_LIMIT),
             )
     return list(out.values())
 

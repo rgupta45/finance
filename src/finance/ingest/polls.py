@@ -33,6 +33,7 @@ from finance.ingest.adapters.finnhub import (
     CALLS_PER_MINUTE,
     NEWS_SOURCE,
     FinnhubClient,
+    FinnhubError,
     FinnhubRateLimited,
     RoundRobin,
     merge_by_id,
@@ -51,6 +52,7 @@ log = logging.getLogger(__name__)
 NEWS_EVERY_S = 60.0
 CALENDAR_EVERY_S = 900.0
 PRESS_EVERY_S = 60.0
+MAX_FAILED_SYMBOLS = 3  # Finnhub errors in one round before the rest wait for next minute
 
 Normalize = Callable[[RawItem], list[NormalizedEvent]]
 
@@ -126,20 +128,29 @@ class NewsPolls:
         symbols = self.robin.next([x.ticker for x in await self.watched()], budget)
         start, end = news_window(now)
         payloads: list[dict[str, Any]] = []
-        limited: FinnhubRateLimited | None = None
-        for symbol in symbols:
+        failure: FinnhubError | None = None
+        failed = 0
+        for done, symbol in enumerate(symbols):
             try:
                 payloads.extend(await client.company_news(symbol, start, end))
             except FinnhubRateLimited as exc:
-                limited = exc  # the rest come round next minute
+                failure = exc
+                self.robin.give_back(len(symbols) - done)  # unread ones go first next minute
                 break
+            except FinnhubError as exc:
+                # One symbol failing (a 403 for an uncovered stock, a timeout) mustn't cost
+                # the round; several in a row means Finnhub is down, so stop early.
+                failure, failed = failure or exc, failed + 1
+                if failed >= MAX_FAILED_SYMBOLS:
+                    self.robin.give_back(len(symbols) - done - 1)
+                    break
         items = [
             RawItem(source=NEWS_SOURCE, source_item_id=str(p["id"]), payload=p, received_at=now)
             for p in merge_by_id(recent(payloads, now))
         ]
         new, stored_all = await self.ingest(NEWS_SOURCE, items, normalize_news)
-        if limited is not None:
-            raise limited
+        if failure is not None:
+            raise failure  # after storing what was read
         if stored_all:
             await report(self.engine, health.record_alive, NEWS_SOURCE)
         return new

@@ -31,14 +31,17 @@ def _news(item_id: int, symbol: str) -> dict[str, Any]:
 
 
 class FakeFinnhub:
-    def __init__(self, limit_after: int | None = None) -> None:
+    def __init__(self, limit_after: int | None = None, failing: set[str] | None = None) -> None:
         self.calls: list[str] = []
         self.limit_after = limit_after
+        self.failing = failing or set()
 
     async def company_news(self, symbol: str, start: date, end: date) -> list[dict[str, Any]]:
         if self.limit_after is not None and len(self.calls) >= self.limit_after:
             raise f.FinnhubRateLimited("/company-news: rate limited")
         self.calls.append(symbol)
+        if symbol in self.failing:
+            raise f.FinnhubError("/company-news: HTTP 403")
         return [_news(1, symbol), _news(100 + len(self.calls), symbol)]
 
 
@@ -116,6 +119,41 @@ async def test_rate_limit_keeps_what_was_read_and_reports(health: list[Any]) -> 
         await polls.finnhub_news_once(NOW)
     assert len(pipe.batches) == 1  # the first symbol's items were stored
     assert health == []  # no "alive": run_every books the error
+
+
+async def test_symbols_cut_off_by_a_rate_limit_come_first_next_minute(health: list[Any]) -> None:
+    client = FakeFinnhub(limit_after=1)
+    polls = Polls(pipeline=FakePipeline(), finnhub=client, feeds=None)
+    with pytest.raises(f.FinnhubRateLimited):
+        await polls.finnhub_news_once(NOW)  # AAA read, BBB refused
+    client.limit_after = None
+    await polls.finnhub_news_once(NOW)
+    assert client.calls == ["AAA", "BBB", "CCC"]
+
+
+async def test_one_failing_symbol_does_not_cost_the_round(health: list[Any]) -> None:
+    pipe, client = FakePipeline(), FakeFinnhub(failing={"AAA"})
+    polls = Polls(pipeline=pipe, finnhub=client, feeds=None)
+    with pytest.raises(f.FinnhubError, match="403"):
+        await polls.finnhub_news_once(NOW)
+    assert client.calls == ["AAA", "BBB"]
+    assert {e.source_item_id for e in pipe.batches[0][1]} == {"1", "102"}  # BBB's news kept
+    with pytest.raises(f.FinnhubError):
+        await polls.finnhub_news_once(NOW)
+    assert client.calls[2:] == ["CCC", "AAA"]  # no symbol handed back
+
+
+async def test_repeated_failures_end_the_round_and_hand_back_the_rest(health: list[Any]) -> None:
+    client = FakeFinnhub(failing={"S0", "S1", "S2"})
+    polls = Polls(pipeline=FakePipeline(), finnhub=client, feeds=None)
+    polls.tickers = [f"S{i}" for i in range(6)]
+    polls.settings[f.CALLS_PER_MINUTE.key] = 5
+    with pytest.raises(f.FinnhubError):
+        await polls.finnhub_news_once(NOW)
+    assert client.calls == ["S0", "S1", "S2"]  # stopped after three failures
+    client.failing = set()
+    await polls.finnhub_news_once(NOW)
+    assert client.calls[3:] == ["S3", "S4", "S5", "S0", "S1"]
 
 
 async def test_failed_items_are_retried(health: list[Any]) -> None:

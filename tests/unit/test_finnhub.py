@@ -175,3 +175,15 @@ def test_parse_calendar_keeps_watched_and_cleans_values() -> None:
 def test_calendar_window() -> None:
     assert fe.window(date(2026, 12, 29), 60) == (date(2026, 12, 22), date(2027, 2, 27))
     assert fe.window(date(2026, 12, 29), -5)[1] == date(2026, 12, 29)
+
+
+def test_values_too_big_for_the_columns_are_unknown_not_fatal() -> None:
+    acme = _listing("ACME")
+    items = [
+        {"symbol": "ACME", "date": "2027-01-26", "quarter": 4, "year": 2026,
+         "epsEstimate": 1e13, "revenueEstimate": 1e27, "epsActual": "1e999999999",
+         "revenueActual": 9.99e21},
+    ]  # fmt: skip
+    (row,) = fe.parse_calendar(items, [acme])
+    assert (row.eps_estimate, row.revenue_estimate, row.eps_actual) == (None, None, None)
+    assert row.revenue_actual == Decimal("9990000000000000000000.00")

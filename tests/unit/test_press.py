@@ -124,3 +124,14 @@ def test_every_default_feed_has_a_heartbeat_rule() -> None:
     from finance.ingest.sources import SOURCE_RULES
 
     assert set(p.FEEDS.default) <= set(SOURCE_RULES)
+
+
+async def test_a_feed_stuck_on_304_still_goes_stale() -> None:
+    answers = [httpx.Response(200, content=_gnw(), headers={"ETag": "E1"}), httpx.Response(304)]
+    answers += [httpx.Response(304)]
+    reader = p.FeedReader(transport=httpx.MockTransport(lambda r: answers.pop(0)))
+    assert await reader.read("press_x", "https://wire.test/rss", NOW)
+    assert await reader.read("press_x", "https://wire.test/rss", NOW + timedelta(hours=47)) is None
+    with pytest.raises(p.FeedError, match="stale"):
+        await reader.read("press_x", "https://wire.test/rss", NOW + timedelta(hours=49))
+    await reader.aclose()

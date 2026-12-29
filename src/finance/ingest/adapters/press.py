@@ -156,6 +156,7 @@ class FeedState:
     etag: str | None = None
     last_modified: str | None = None
     last_ids: set[str] = field(default_factory=set)
+    newest: datetime | None = None  # newest release seen, so a 304 can still go stale
 
     def gap_suspected(self, ids: set[str]) -> bool:
         """A full read sharing nothing with the previous one may have skipped releases."""
@@ -188,6 +189,9 @@ class FeedReader:
         except httpx.HTTPError as exc:
             raise FeedError(f"{source}: {type(exc).__name__}") from None
         if response.status_code == 304:
+            # A frozen wire can keep answering 304; judge it by the newest release seen.
+            if state.newest is not None and now - state.newest > STALE_AFTER:
+                raise FeedError(f"{source}: stale feed (newest release {state.newest})")
             return None
         if response.status_code >= 400 or response.status_code == 202:
             # 202: some wires answer bots with an empty "accepted" page.
@@ -204,4 +208,5 @@ class FeedReader:
         state.etag = response.headers.get("etag")
         state.last_modified = response.headers.get("last-modified")
         state.last_ids = ids
+        state.newest = newest
         return items
