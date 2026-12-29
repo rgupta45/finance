@@ -20,4 +20,5 @@ result=$(curl --fail --proto =https --tlsv1.2 -sS -m 15 -K - \
 	<<<"url = \"https://www.duckdns.org/update?domains=$sub&token=$DUCKDNS_TOKEN&ip=$ip\"" 2>/dev/null) ||
 	die "DuckDNS request failed (network or HTTP error)"
 [[ "$result" == "OK" ]] || die "DuckDNS rejected the update (wrong token or subdomain?)"
-log "DuckDNS: $DOMAIN -> $ip"
+# The name stays out of logs: deploy output is copied into the public Actions log (D-137).
+log "DuckDNS: updated"

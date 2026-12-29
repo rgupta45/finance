@@ -45,8 +45,19 @@ health_ok() {
 # role) rather than `docker login`, which stores a 12-hour token in plain text. Writing the
 # config also drops any token an earlier `docker login` left behind.
 ecr_auth() {
-	local reg=$1 dir=${DOCKER_CONFIG:-~/.docker}
-	if command -v "${ECR_CREDENTIAL_HELPER:-docker-credential-ecr-login}" >/dev/null; then
+	local reg=$1 dir=${DOCKER_CONFIG:-~/.docker} helper=${ECR_CREDENTIAL_HELPER:-docker-credential-ecr-login}
+	# A server set up before the helper was added lacks it. The deploy runs as root, so
+	# install it here rather than store a registry password on disk.
+	# Time-limited: a dnf busy elsewhere (e.g. the weekly OS update) must not hold up a
+	# deploy, which runs under the deploy lock; on timeout it falls back to docker login.
+	if ! command -v "$helper" >/dev/null && command -v dnf >/dev/null; then
+		log "installing the ECR credential helper"
+		local -a limit=()
+		command -v timeout >/dev/null && limit=(timeout 120)
+		${limit[@]+"${limit[@]}"} dnf install -y -q amazon-ecr-credential-helper >/dev/null 2>&1 ||
+			log "WARNING: could not install the ECR credential helper"
+	fi
+	if command -v "$helper" >/dev/null; then
 		install -d -m 700 "$dir"
 		printf '{"credHelpers": {"%s": "ecr-login"}}\n' "$reg" >"$dir/config.json.tmp" &&
 			chmod 600 "$dir/config.json.tmp" && mv "$dir/config.json.tmp" "$dir/config.json"
@@ -112,7 +123,7 @@ if up_commit "$full"; then
 	echo "$FINANCE_IMAGE" >"$FINANCE_STATE_DIR/deployed_image"
 	log "deployed $full"
 	prune_images "$FINANCE_IMAGE" "${previous:-none}"
-	tls_ok || log "WARNING: https://$DOMAIN/health has no valid certificate yet (DNS or Let's Encrypt pending?)"
+	tls_ok || log "WARNING: /health has no valid certificate yet (DNS or Let's Encrypt pending?)"
 	exit 0
 fi
 
