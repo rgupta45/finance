@@ -154,6 +154,15 @@ _EXCHANGE_TAG = re.compile(
 )
 
 
+def canonical_ticker(symbol: str) -> str:
+    """The one ticker form we store and match: upper case, share classes with a dot.
+
+    Sources disagree: the SEC writes "BRK-B", OpenFIGI "BRK/B", Nasdaq halts "BRK B",
+    Alpaca and Finnhub "BRK.B". Every adapter, and the matcher, goes through this.
+    """
+    return re.sub(r"[\s/.\-]+", ".", symbol.strip().upper()).strip(".")
+
+
 def extract_tickers(text: str | None) -> list[str]:
     """Tickers the text names explicitly, upper case, in order of first appearance."""
     if not text:

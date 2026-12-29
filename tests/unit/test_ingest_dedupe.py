@@ -180,3 +180,11 @@ def test_minhash_round_trips_through_bytes() -> None:
     back = minhash_from_bytes(data)
     assert back is not None and back.jaccard(mh) == 1.0
     assert minhash_from_bytes(minhash_to_bytes(None)) is None
+
+
+def test_one_ticker_spelled_two_ways_is_one_story() -> None:
+    """A press wire's "BRK-B" and Alpaca's "BRK.B" name the same company: no conflict."""
+    index = ClusterIndex()
+    first = _run(index, _ev(STORY.format(x="$2 billion"), tickers=["BRK-B"]))
+    copy = _run(index, _ev(STORY.format(x="$2 billion") + ", people said", tickers=["BRK.B"]))
+    assert (copy.decision, copy.cluster_id) == (Decision.DUPLICATE, first.cluster_id)

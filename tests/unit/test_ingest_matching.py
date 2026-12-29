@@ -106,3 +106,11 @@ def test_phrases_and_cik_normalization() -> None:
     assert "the" not in grams  # single short words are skipped
     assert normalize_cik("320193") == "0000320193"
     assert normalize_cik("0000320193") == "0000320193"
+
+
+async def test_stated_tickers_in_any_spelling_match_the_stored_form() -> None:
+    repo = FakeRepo()
+    repo.tickers["BRK.B"] = {BETA}
+    for spelling in ("BRK-B", "brk/b", "BRK.B"):
+        m = await CompanyMatcher(repo).match(_ev("Berkshire news", tickers=[spelling]))
+        assert [(x.company_id, x.status) for x in m] == [(BETA, "linked")], spelling

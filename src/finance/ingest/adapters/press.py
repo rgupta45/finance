@@ -32,7 +32,7 @@ import httpx
 from finance.core.settings import REGISTRY, Scope, SettingDef
 from finance.ingest.base import EventKind, NormalizedEvent, RawItem
 from finance.ingest.loops import SourceError
-from finance.ingest.normalize import extract_numbers
+from finance.ingest.normalize import canonical_ticker, extract_numbers
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +90,7 @@ def _us_tickers(tags: Sequence[str]) -> list[str]:
         exchange, sep, ticker = term.rpartition(":")
         ticker = ticker.strip().upper()
         if sep and exchange.strip().upper() in _US_EXCHANGES and 0 < len(ticker) <= 6:
-            out.append(ticker.replace(".", "-"))
+            out.append(canonical_ticker(ticker))
     return sorted(set(out))
 
 

@@ -54,7 +54,7 @@ def test_parse_feed_and_normalize() -> None:
     (ev,) = p.normalize_press(first)
     assert ev.kind is EventKind.PRESS_RELEASE and ev.source == "press_globenewswire"
     assert ev.body == "Acme Corp (NASDAQ: ACME) reported revenue up 12%."
-    assert ev.tickers == ["ACME", "BRK-X"]  # US exchanges only; dot -> SEC dash
+    assert ev.tickers == ["ACME", "BRK.X"]  # US exchanges only, in the stored form
     assert ev.published_at == datetime(2026, 12, 29, 14, 55, tzinfo=UTC)
     assert ("money", 2.5e9) in {(n.kind, n.value) for n in ev.numbers}
 

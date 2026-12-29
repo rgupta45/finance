@@ -3,6 +3,7 @@
 import pytest
 
 from finance.ingest.normalize import (
+    canonical_ticker,
     clean_url,
     extract_numbers,
     extract_tickers,
@@ -90,3 +91,26 @@ def test_bad_ports_dont_raise() -> None:
     assert clean_url("http://example.com:99999/a") is None
     assert clean_url("http://example.com:abc/a") is None
     assert clean_url("http://example.com:8080/a") == "https://example.com:8080/a"
+
+
+@pytest.mark.parametrize("raw", ["BRK-B", "brk.b", "BRK/B", "BRK B", " BRK--B "])
+def test_every_share_class_spelling_becomes_the_stored_form(raw: str) -> None:
+    assert canonical_ticker(raw) == "BRK.B"
+    assert canonical_ticker(" nvda ") == "NVDA"
+
+
+def test_all_adapters_agree_on_share_class_tickers() -> None:
+    from finance.ingest.adapters.alpaca import alpaca_symbol, from_alpaca_symbol
+    from finance.ingest.adapters.finnhub import finnhub_symbol, from_finnhub_symbol
+    from finance.ingest.adapters.halts import halt_ticker
+    from finance.ingest.adapters.sec_tickers import normalize_ticker
+
+    stored = normalize_ticker("BRK-B")  # what the SEC refresh writes to ref.listing
+    for convert, symbol in [
+        (from_alpaca_symbol, "BRK.B"),
+        (from_finnhub_symbol, "BRK.B"),
+        (halt_ticker, "BRK B"),
+        (alpaca_symbol, "BRK.B"),
+        (finnhub_symbol, "BRK.B"),
+    ]:
+        assert convert(symbol) == stored, convert.__name__

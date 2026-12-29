@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from finance.core.settings import REGISTRY, Scope, SettingDef
 from finance.ingest.base import NormalizedEvent
-from finance.ingest.normalize import extract_tickers, tokens
+from finance.ingest.normalize import canonical_ticker, extract_tickers, tokens
 
 _INSTALLATION: frozenset[Scope] = frozenset({"installation"})
 LINK_THRESHOLD = REGISTRY.register(
@@ -193,7 +193,8 @@ class CompanyMatcher:
 
 
 def _upper_unique(values: Iterable[str]) -> list[str]:
-    return list(dict.fromkeys(v.strip().upper() for v in values if v.strip()))
+    """Stated tickers in the stored form, whatever spelling the source used (BRK-B, BRK/B)."""
+    return list(dict.fromkeys(canonical_ticker(v) for v in values if v.strip()))
 
 
 class SqlCompanyRepository:

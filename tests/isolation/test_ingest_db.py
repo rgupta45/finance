@@ -175,3 +175,48 @@ async def test_nul_characters_dont_lose_the_event(rw: AsyncEngine) -> None:
     ev = ev.model_copy(update={"raw": {"html": "<p>\x00</p>"}})
     (r,) = await IngestPipeline(rw).ingest(src, [ev])
     assert r.stored
+
+
+async def test_share_class_news_from_alpaca_and_finnhub_links(rw: AsyncEngine) -> None:
+    from finance.ingest.adapters.alpaca_news import normalize_news as alpaca_news
+    from finance.ingest.adapters.finnhub import NEWS_SOURCE
+    from finance.ingest.adapters.finnhub import normalize_news as finnhub_news
+    from finance.ingest.adapters.sec_tickers import normalize_ticker
+    from finance.ingest.base import RawItem
+
+    base = _ticker()
+    stored = normalize_ticker(f"{base}-B")  # the SEC writes "XYZ-B"; we store "XYZ.B"
+    company = await _company(rw, f"Classb{secrets.token_hex(3)} Holdings", stored)
+    now = datetime.now(UTC)
+    alpaca = alpaca_news(
+        RawItem(
+            source="alpaca_news",
+            source_item_id=uuid4().hex,
+            received_at=now,
+            payload={
+                "id": secrets.randbelow(10**9),
+                "headline": "Class B shares rise",
+                "symbols": [f"{base}.B"],
+                "created_at": now.isoformat(),
+            },
+        )
+    )
+    finnhub = finnhub_news(
+        RawItem(
+            source=NEWS_SOURCE,
+            source_item_id=uuid4().hex,
+            received_at=now,
+            payload={
+                "id": secrets.randbelow(10**9),
+                "headline": "Class B holders meet",
+                "summary": "A different story about the class B stock.",
+                "related": f"{base}.B",
+                "datetime": int(now.timestamp()),
+                "url": f"https://example.com/{uuid4().hex}",
+            },
+        )
+    )
+    results = await IngestPipeline(rw).ingest("test-share-class", [*alpaca, *finnhub])
+    assert len(results) == 2
+    for r in results:
+        assert [(m.company_id, m.status) for m in r.matches] == [(company, "linked")]

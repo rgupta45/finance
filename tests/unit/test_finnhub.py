@@ -93,7 +93,7 @@ def test_normalize_news() -> None:
     assert (ev.source, ev.source_item_id, ev.kind) == ("finnhub_news", "125001", EventKind.NEWS)
     assert ev.title == "Acme & Beta sign a $2 billion supply deal"
     assert ev.body == "Acme said revenue would rise 5%."
-    assert ev.tickers == ["BRK-B"]
+    assert ev.tickers == ["BRK.B"]  # the stored form, so matching links
     assert ev.published_at == NOW - timedelta(minutes=3)
     assert {(n.kind, n.value) for n in ev.numbers} == {("money", 2e9), ("percent", 5.0)}
 
@@ -147,7 +147,7 @@ def _listing(ticker: str) -> WatchedListing:
 
 
 def test_parse_calendar_keeps_watched_and_cleans_values() -> None:
-    acme, brk = _listing("ACME"), _listing("BRK-B")
+    acme, brk = _listing("ACME"), _listing("BRK.B")  # as the SEC refresh stores it
     items = [
         {"symbol": "ACME", "date": "2027-01-26", "hour": "AMC", "quarter": 4, "year": 2026,
          "epsEstimate": 1.234567891, "revenueEstimate": 123456789.987, "epsActual": None,

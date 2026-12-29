@@ -16,6 +16,7 @@ import httpx
 from pydantic import SecretStr
 
 from finance.core.settings import REGISTRY, Scope, SettingDef
+from finance.ingest.normalize import canonical_ticker
 
 DATA_URL = "https://data.alpaca.markets"
 NEWS_STREAM_URL = "wss://stream.data.alpaca.markets/v1beta1/news"
@@ -73,13 +74,13 @@ class Credentials:
 
 
 def alpaca_symbol(ticker: str) -> str:
-    """Alpaca writes share classes with a dot (BRK.B); SEC lists use a dash (BRK-B)."""
-    return ticker.strip().upper().replace("-", ".")
+    """Alpaca writes share classes with a dot (BRK.B), our stored form too."""
+    return canonical_ticker(ticker)
 
 
 def from_alpaca_symbol(symbol: str) -> str:
-    """Alpaca's BRK.B -> BRK-B, the SEC form stored in ref.listing."""
-    return symbol.strip().upper().replace(".", "-")
+    """Alpaca's symbol in the form ref.listing stores (BRK.B stays BRK.B)."""
+    return canonical_ticker(symbol)
 
 
 def chunks(items: Sequence[str], size: int) -> list[list[str]]:

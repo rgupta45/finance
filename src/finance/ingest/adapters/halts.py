@@ -17,7 +17,6 @@ Only halts of watched tickers are stored.
 """
 
 import logging
-import re
 
 # The stdlib XML parser is safe for these feeds: Python 3.13 bundles expat >= 2.6, which
 # limits entity expansion ("billion laughs"), and ElementTree never fetches external entities.
@@ -31,6 +30,7 @@ import httpx
 from finance.core.calendar import NEW_YORK, session
 from finance.ingest.adapters.edgar_latest import Attempts, RecentIds
 from finance.ingest.base import EventKind, NormalizedEvent
+from finance.ingest.normalize import canonical_ticker
 
 log = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ def reason_text(code: str) -> str:
 
 def halt_ticker(symbol: str) -> str:
     """The form ref.listing uses: share classes with a dot (BRK.B), like the SEC refresh."""
-    return re.sub(r"[\s/-]+", ".", symbol.strip().upper())
+    return canonical_ticker(symbol)
 
 
 def _ny_time(day: str, clock: str) -> datetime | None:
