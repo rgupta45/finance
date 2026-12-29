@@ -1274,3 +1274,33 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - Deduplication: a different figure of the same kind (money, percent, count, per share) or a different named company means a different story, whatever the text similarity; a copy that only adds figures is an update. Texts under 12 words never merge on similarity, and on an exact match only if their links also match.
   - `ref.xbrl_concept_map` (D-134) moves to milestone 1a.2, where it is first used.
 - **Two-way door:** the thresholds are settings or constants in one module each, and the columns are additions.
+
+### D-141: Company master from the SEC list and OpenFIGI; a CLI for users and watch lists
+- **Date:** 2026-12-29 · **Status:** Accepted · **Component:** C1, C2
+- **Sources and schedule:**
+  - The SEC's `company_tickers_exchange.json` (one file a day, at 06:30 UTC) fills `ref.company`, `ref.listing`, the CIK identifier and `sec` aliases. Requests name the project email (`sec_contact_email`), as the SEC requires, and stay under its 10 per second.
+  - OpenFIGI (at 07:00 UTC) adds `figi_composite` and `figi_share_class` identifiers, and `openfigi` aliases. It looks up every listing of every watched company, plus up to `ref.openfigi_unmapped_per_run` (1,000) companies that have no FIGI yet, picked at random so ones OpenFIGI can't map don't block the rest.
+  - Lookups use the **US composite** (`exchCode: US`), not the venue: OpenFIGI files Nasdaq stocks under segment codes (XNGS, ...), so a lookup by XNAS finds nothing. No venue-level FIGI is stored.
+- **Exchanges:**
+  - Nasdaq → XNAS, NYSE → XNYS, Cboe → BATS.
+  - **OTC, unnamed and newer venues (TXSE) are skipped** and counted: about 2,700 of 10,300 rows on 2026-12-29. They aren't what the owner trades, and their names would add many ambiguous aliases. Adding a venue is one line in the mapping.
+- **Point in time (D-021):**
+  - The CIK is a company's identity.
+  - A listing that disappears, or whose ticker moves to another company or exchange, is closed (`valid_to` = the day we noticed) and the new one opened. `valid_from` is the day we first saw a listing, not its real listing date.
+  - A company with no listing left becomes `delisted`, and `active` again if one returns.
+  - Renames keep the old aliases, because old names still appear in news.
+  - FIGIs are closed only when every listing of the company was looked up successfully.
+  - Nothing is deleted.
+- **Safety guard:** a refresh that would keep fewer than `ref.sec_min_keep_ratio` (90%) of the listings we hold is refused and counted as a source error, instead of delisting half the market after a truncated download. The SEC refresh is a monitored source (`sec_tickers`, silent after 26 hours).
+- **Tickers** use the dot form for share classes ("BRK.B"), as Alpaca and cashtags do; the SEC's "BRK-B" is converted.
+- **Alias confidence:**
+  - The full name: 1.0.
+  - The name without legal words ("Inc", "Corp", "Holdings", "/DE/"): 0.95 if it has several words.
+  - A single word: 0.8 ("apple", "target"); 4 letters or fewer: 0.5 ("visa", "meta").
+  - With the default link threshold of 0.85, single-word names go to review (D-027). Most news is still linked by the tickers in its payload.
+- **Owner CLI** (`python -m finance.cli`):
+  - `user add` asks for the name and email instead of taking them as arguments, so they stay out of shell history. It encrypts both under the new user's own key, stores the email's blind index, and writes a `user.created` audit entry.
+  - `watch add|remove|list` runs in that user's own row-level-security scope.
+  - Users are named by id: under row-level security there's no lookup by email without a new database function, which can come with the dashboard (C7).
+  - `refresh sec|openfigi` runs the jobs by hand.
+- **Two-way door:** the mappings, thresholds and schedule are constants or settings; dropped rows can be added back by changing the mapping.

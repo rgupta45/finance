@@ -34,7 +34,11 @@ ALL_QUEUES = tuple(q.value for q in Queue)
 SCHEMA = "procrastinate"
 
 # Modules that define tasks. Strings, so core never imports jobs (dependency rule).
-TASK_MODULES = ["finance.jobs.ping", "finance.jobs.source_health"]
+TASK_MODULES = [
+    "finance.jobs.ping",
+    "finance.jobs.source_health",
+    "finance.jobs.company_master",
+]
 
 
 def make_connector(dsn: str) -> procrastinate.PsycopgConnector:
