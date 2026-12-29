@@ -21,7 +21,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
-from finance.ingest.adapters.alpaca import NEWS_STREAM_URL, AlpacaClient, Credentials
+from finance.ingest.adapters.alpaca import (
+    NEWS_STREAM_URL,
+    AlpacaClient,
+    Credentials,
+    from_alpaca_symbol,
+)
 from finance.ingest.base import EventKind, HeartbeatRule, NormalizedEvent, RawItem
 from finance.ingest.normalize import extract_numbers
 from finance.ingest.sources import SOURCE_RULES
@@ -52,7 +57,8 @@ def normalize_news(item: RawItem) -> list[NormalizedEvent]:
     body = str(p.get("summary") or "").strip()
     if not body and p.get("content"):
         body = " ".join(_TAGS.sub(" ", str(p["content"])).split())
-    symbols = [str(s).upper() for s in p.get("symbols") or [] if str(s).strip()]
+    # Back to the SEC form our listings use (BRK.B -> BRK-B), so tickers match.
+    symbols = [from_alpaca_symbol(str(s)) for s in p.get("symbols") or [] if str(s).strip()]
     published = _when(p.get("created_at"))
     if published is not None and published > item.received_at:
         published = item.received_at  # clock skew: never "published in the future"
@@ -120,13 +126,18 @@ class PollCursor:
 def fresh_items(
     payloads: Sequence[dict[str, Any]], seen: SeenIds, received_at: datetime
 ) -> list[RawItem]:
-    """New payloads as RawItems, skipping ids already handled; marks them seen."""
+    """Payloads not handled yet, as RawItems (each id once).
+
+    Doesn't mark them seen: the caller does that only once they are stored, so an item
+    that failed to store is fetched and tried again.
+    """
     out: list[RawItem] = []
+    batch: set[str] = set()
     for p in payloads:
         item_id = str(p.get("id", ""))
-        if not item_id or item_id in seen:
+        if not item_id or item_id in seen or item_id in batch:
             continue
-        seen.add(item_id)
+        batch.add(item_id)
         out.append(
             RawItem(source=SOURCE, source_item_id=item_id, payload=p, received_at=received_at)
         )
@@ -156,6 +167,10 @@ class StreamError(Exception):
 AUTH_FAILED = 402
 SYMBOL_LIMIT = 405
 CONNECTION_LIMIT = 406
+# Errors that retrying soon won't fix: bad request, not authenticated, bad keys, the plan
+# lacks the feed, bad action. Wait long, so the endpoint isn't hammered.
+PERSISTENT = frozenset({400, 401, AUTH_FAILED, 409, 410})
+HEALTHY_SESSION_S = 60.0  # a session this long resets the backoff
 
 
 @dataclass
@@ -172,8 +187,8 @@ class Backoff:
             # Another connection holds the one allowed slot (e.g. the old container
             # during a deploy). It frees within a minute or so.
             return 60.0
-        if isinstance(error, StreamError) and error.code == AUTH_FAILED:
-            return 300.0  # bad keys: don't hammer; the health alarm tells the owner
+        if isinstance(error, StreamError) and error.code in PERSISTENT:
+            return 300.0  # won't clear by itself; the health alarm tells the owner
         delay = min(self.max_s, self.base_s * 2**self.attempt)
         self.attempt += 1
         return delay * (1 + 0.25 * self.rand())
@@ -214,10 +229,13 @@ class NewsStream:
     backoff: Backoff = field(default_factory=Backoff)
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     subscribed: set[str] = field(default_factory=set)
+    authed_at: float | None = None
 
     async def run(self, stop: asyncio.Event) -> None:
+        loop = asyncio.get_running_loop()
         while not stop.is_set():
             error: BaseException | None = None
+            self.authed_at = None
             try:
                 async with self.connect(self.url) as ws:
                     await self._session(ws, stop)
@@ -230,6 +248,10 @@ class NewsStream:
             self.subscribed = set()
             if stop.is_set():
                 break
+            # Only a session that stayed up a while proves the problem is gone; resetting
+            # at login would retry every second when an error follows each subscribe.
+            if self.authed_at is not None and loop.time() - self.authed_at >= HEALTHY_SESSION_S:
+                self.backoff.reset()
             delay = self.backoff.next_delay(error)
             log.info("news stream reconnecting in %.0fs", delay)
             await _sleep_or_stop(self.sleep, delay, stop)
@@ -239,8 +261,8 @@ class NewsStream:
         await ws.send(json.dumps(self.creds.auth_message()))
         await self._expect(ws, "authenticated")
         log.info("news stream authenticated")
-        self.backoff.reset()
         loop = asyncio.get_running_loop()
+        self.authed_at = loop.time()
         next_refresh = 0.0
         while not stop.is_set():
             if loop.time() >= next_refresh:

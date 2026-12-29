@@ -187,3 +187,31 @@ async def test_daily_bars_upsert_once_per_session(rw: AsyncEngine) -> None:
         await bars.upsert_bars(s, [replace(stored, close=Decimal("11.80"))])
     fixed = await known_at()
     assert fixed.close == Decimal("11.80") and fixed.known_at > last.known_at
+
+
+async def test_closed_listings_map_to_the_current_one(rw: AsyncEngine) -> None:
+    from finance.ingest.watchlist import watched_listings
+
+    old_ticker, new_ticker, gone_ticker = _ticker(), _ticker(), _ticker()
+    company, old_listing = await _watched_listing(rw, old_ticker)
+    _, gone_listing = await _watched_listing(rw, gone_ticker)
+    async with shared_session(rw) as s:
+        # The ticker changed: the old listing is closed and a new one opened.
+        await s.execute(
+            text("UPDATE ref.listing SET valid_to = '2026-12-01' WHERE listing_id = ANY(:ids)"),
+            {"ids": [old_listing, gone_listing]},
+        )
+        new_listing = (
+            await s.execute(
+                text(
+                    "INSERT INTO ref.listing (company_id, ticker, exchange, currency, valid_from)"
+                    " VALUES (:c, :t, 'XNAS', 'USD', '2026-12-01') RETURNING listing_id"
+                ),
+                {"c": company, "t": new_ticker},
+            )
+        ).scalar_one()
+        watched = await watched_listings(s)
+    tickers = {w.ticker: w.listing_id for w in watched}
+    assert tickers.get(new_ticker) == new_listing  # followed to the current listing
+    assert old_ticker not in tickers
+    assert gone_ticker not in tickers  # delisted: skipped

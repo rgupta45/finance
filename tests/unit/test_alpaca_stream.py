@@ -162,3 +162,21 @@ def test_backoff_grows_caps_and_resets() -> None:
 def test_subscription_diff() -> None:
     assert subscription_diff({"A", "B"}, {"B", "C"}) == (["C"], ["A"])
     assert subscription_diff(set(), set()) == ([], [])
+
+
+async def test_persistent_errors_after_login_dont_reconnect_every_second() -> None:
+    """A 409 after each subscribe (plan lacks news) waits 5 minutes, every time."""
+    sockets = [
+        FakeSocket([CONNECTED, AUTHED, [{"T": "error", "code": 409, "msg": "insufficient"}]])
+        for _ in range(3)
+    ]
+    h = Harness(sockets, lambda n: ["ACMR"])
+    await h.run(lambda h: len(h.delays) >= 3)
+    assert h.delays[:3] == [300.0, 300.0, 300.0]
+
+
+async def test_quick_drops_after_login_keep_growing_the_backoff() -> None:
+    sockets = [FakeSocket([CONNECTED, AUTHED, ConnectionResetError()]) for _ in range(3)]
+    h = Harness(sockets, lambda n: ["ACMR"])
+    await h.run(lambda h: len(h.delays) >= 3)
+    assert h.delays[:3] == [1.0, 2.0, 4.0]  # login alone doesn't reset it

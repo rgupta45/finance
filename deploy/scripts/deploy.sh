@@ -60,7 +60,7 @@ up_commit() {
 	# mode "rollback" skips the migrate service: the older image doesn't know the newer
 	# migration revision, so `alembic upgrade head` would fail and keep the app down.
 	# Expand/contract migrations (LLD 1) mean the older code runs on the newer schema.
-	local sha=$1 mode=${2:-deploy} reg
+	local sha=$1 mode=${2:-deploy} reg services
 	git_ fetch --quiet origin || return 1
 	git_ checkout --quiet --detach "$sha" || return 1
 	"$FINANCE_ROOT/deploy/scripts/fetch-secrets.sh" || return 1
@@ -71,7 +71,13 @@ up_commit() {
 	log "deploying $sha ($FINANCE_IMAGE)"
 	docker pull --quiet "$FINANCE_IMAGE" >/dev/null || return 1
 	if [[ "$mode" == rollback ]]; then
-		dc up -d --wait --no-deps postgres api worker caddy || return 1
+		# Every service of the commit rolled back to, except migrate, so a service added
+		# later (like `stream`) can't keep running the rejected image. Orphans (services
+		# that commit doesn't have) are removed.
+		services=$(dc config --services) || return 1
+		services=$(printf '%s\n' "$services" | grep -vx migrate) || return 1
+		# shellcheck disable=SC2086 # one service name per word, by construction
+		dc up -d --wait --no-deps --remove-orphans $services || return 1
 	else
 		dc up -d --wait --remove-orphans || return 1
 	fi

@@ -72,7 +72,7 @@ class HealthState:
     last_item_at: datetime | None = None
     last_error_at: datetime | None = None
     last_error: str | None = None
-    items_1h: int = 0
+    items_1h: int = 0  # successful answers: items received, or empty calls (on_alive)
     errors_1h: int = 0
     lag_samples_1h: int = 0  # items this hour that had a lag (published_at known)
     p50_lag_ms: int | None = None
@@ -147,9 +147,12 @@ def on_alive(state: HealthState, now: datetime) -> HealthState:
     """The source answered (a poll succeeded, a stream is connected) but had nothing new.
 
     Counts as a sign of life: silence means a broken feed, not a quiet news day or an
-    empty watch list. Item counts and lag are untouched.
+    empty watch list. It also counts as one successful attempt (`items_1h`), so the error
+    rate compares failures with all calls, not only the ones that brought items. Lag is
+    untouched.
     """
-    state = replace(_roll(state, now), last_item_at=now)
+    state = _roll(state, now)
+    state = replace(state, last_item_at=now, items_1h=state.items_1h + 1)
     return _set_status(state, "ok", now) if state.status == "silent" else state
 
 

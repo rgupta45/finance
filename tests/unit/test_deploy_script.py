@@ -58,6 +58,8 @@ if args[:1] == ["compose"]:
         rest = rest[2:]
     if rest[:1] == ["exec"]:  # app_ok: healthy unless the image is the broken one
         sys.exit(1 if ":broken" in os.environ.get("FINANCE_IMAGE", "") else 0)
+    if rest[:2] == ["config", "--services"]:
+        print("postgres\nmigrate\napi\nworker\nstream\ncaddy")
     sys.exit(0)
 if args[:2] == ["image", "ls"]:
     repo = REGISTRY + "/finance-api"
@@ -180,6 +182,10 @@ def test_failed_deploy_rolls_back_and_cleans_up_the_failed_image(env: dict[str, 
     rm_migrate = next(i for i, c in enumerate(log) if " rm -f -s migrate " in c)
     rollback_up = next(i for i, c in enumerate(log) if " up -d --wait --no-deps " in c)
     assert rm_migrate < rollback_up  # the stopped migrate container no longer pins the failed image
+    # Every service of the good commit comes back (stream too), migrate excepted.
+    up = log[rollback_up].split(" IMAGE=")[0].split()
+    assert "--remove-orphans" in up
+    assert {"postgres", "api", "worker", "stream", "caddy"} <= set(up) and "migrate" not in up
     assert any(c.startswith(f"docker image rm {REGISTRY}/finance-api:broken") for c in log)
     assert not any(c.startswith(f"docker image rm {REGISTRY}/finance-api:{GOOD}") for c in log)
     assert (Path(env["FINANCE_STATE_DIR"]) / "deployed_sha").read_text().strip() == GOOD

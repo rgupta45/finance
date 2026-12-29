@@ -21,6 +21,7 @@ DATA_URL = "https://data.alpaca.markets"
 NEWS_STREAM_URL = "wss://stream.data.alpaca.markets/v1beta1/news"
 TIMEOUT_S = 15.0
 NEWS_PAGE_LIMIT = 50  # the endpoint's maximum
+NEWS_MAX_PAGES = 100  # per group of symbols: 5,000 items, far beyond a day of news
 SYMBOLS_PER_CALL = 50  # keeps the query string short
 
 _INSTALLATION: frozenset[Scope] = frozenset({"installation"})
@@ -76,6 +77,11 @@ def alpaca_symbol(ticker: str) -> str:
     return ticker.strip().upper().replace("-", ".")
 
 
+def from_alpaca_symbol(symbol: str) -> str:
+    """Alpaca's BRK.B -> BRK-B, the SEC form stored in ref.listing."""
+    return symbol.strip().upper().replace(".", "-")
+
+
 def chunks(items: Sequence[str], size: int) -> list[list[str]]:
     return [list(items[i : i + size]) for i in range(0, len(items), size)]
 
@@ -113,13 +119,19 @@ class AlpacaClient:
         return body
 
     async def news(
-        self, symbols: Sequence[str], start: datetime, *, max_pages: int = 5
+        self, symbols: Sequence[str], start: datetime, *, max_pages: int = NEWS_MAX_PAGES
     ) -> list[dict[str, Any]]:
-        """News for these symbols since `start`, newest first, following pages."""
+        """All news for these symbols since `start`, following every page.
+
+        Raises rather than return a partial window: the caller moves its cursor only after
+        a complete read, so nothing is skipped.
+        """
         out: list[dict[str, Any]] = []
         for group in chunks(list(symbols), SYMBOLS_PER_CALL):
             token: str | None = None
-            for _ in range(max_pages):
+            for page in range(max_pages + 1):
+                if page == max_pages:
+                    raise AlpacaError(f"/v1beta1/news: more than {max_pages} pages")
                 params: dict[str, Any] = {
                     "symbols": ",".join(group),
                     "start": iso(start),

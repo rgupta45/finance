@@ -90,18 +90,32 @@ class StreamService:
         async with shared_session(self.engine) as s:
             return await get_setting(s, key)
 
-    async def ingest(self, health_source: str, payloads: Sequence[dict[str, Any]]) -> int:
-        """Normalize and store payloads new to this process; returns how many."""
+    async def ingest(
+        self, health_source: str, payloads: Sequence[dict[str, Any]]
+    ) -> tuple[int, bool]:
+        """Normalize and store payloads new to this process.
+
+        Returns (how many were new, whether all of them were stored). Ids are remembered
+        only when the whole batch went through, so a failed item is fetched and tried again
+        (stored ones are no-ops the second time).
+        """
         raw = fresh_items(payloads, self.seen, datetime.now(UTC))
         events = [ev for item in raw for ev in normalize_news(item)]
+        stored_all = True
         if events:
             token = correlation_id.set(uuid.uuid4().hex)
             try:
                 async with self.lock:
-                    await self.pipeline.ingest(health_source, events)
+                    results = await self.pipeline.ingest(health_source, events)
             finally:
                 correlation_id.reset(token)
-        return len(events)
+            stored_all = len(results) == len(events)  # failures are logged and counted
+        usable = {ev.source_item_id for ev in events}
+        for item in raw:
+            # Items that produce no event (no id, no text) would never succeed: skip them.
+            if stored_all or item.source_item_id not in usable:
+                self.seen.add(item.source_item_id)
+        return len(events), stored_all
 
     # -- the live socket ------------------------------------------------------------------
 
@@ -112,6 +126,8 @@ class StreamService:
 
     def news_stream(self) -> NewsStream:
         async def on_items(items: list[dict[str, Any]]) -> None:
+            # A failed item isn't remembered, so the next poll (which covers these stocks
+            # too) fetches and stores it.
             await self.ingest(STREAM_HEALTH, items)
 
         async def on_alive() -> None:
@@ -131,14 +147,16 @@ class StreamService:
     # -- the minute poll ------------------------------------------------------------------
 
     async def resume_cursor(self) -> None:
-        """Start from the newest stored item, so a restart neither misses nor re-reads much."""
+        """Resume from the last successful poll, so a restart neither misses nor re-reads.
+
+        That is the poll's own health record (`alpaca_news`: only the poll reports under
+        that name; the socket reports as `alpaca_news_stream`). Not the newest stored item:
+        socket items for the top stocks could be newer than what the poll has covered.
+        """
         async with shared_session(self.engine) as s:
             self.cursor.resume_from = (
                 await s.execute(
-                    text(
-                        "SELECT max(published_at) FROM events.event WHERE source = :s "
-                        "AND received_at > now() - interval '2 days'"
-                    ),
+                    text("SELECT last_item_at FROM events.source_health WHERE source = :s"),
                     {"s": SOURCE},
                 )
             ).scalar()
@@ -149,7 +167,11 @@ class StreamService:
         new = 0
         if symbols:
             payloads = await self.client.news(symbols, self.cursor.start(requested_at))
-            new = await self.ingest(SOURCE, payloads)
+            new, stored_all = await self.ingest(SOURCE, payloads)
+            if not stored_all:
+                # Errors are already recorded per item; read this window again next time.
+                log.warning("news poll: some items failed to store; retrying next poll")
+                return new
         self.cursor.mark_polled(requested_at)
         await report(self.engine, health.record_alive, SOURCE)
         return new

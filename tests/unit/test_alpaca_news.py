@@ -81,7 +81,12 @@ def test_normalize_rejects_empty_and_clamps_future_times() -> None:
 def test_seen_ids_skip_repeats_and_forget_oldest() -> None:
     seen = SeenIds(capacity=2)
     page = _load("news_rest_page1.json")["news"]
-    assert [r.source_item_id for r in fresh_items(page, seen, NOW)] == ["41000002", "41000001"]
+    fresh = fresh_items(page + page, seen, NOW)  # a repeated id appears once
+    assert [r.source_item_id for r in fresh] == ["41000002", "41000001"]
+    # Not marked by fresh_items: only once stored (the caller decides).
+    assert len(fresh_items(page, seen, NOW)) == 2
+    for r in fresh:
+        seen.add(r.source_item_id)
     assert fresh_items(page, seen, NOW) == []
     seen.add("other")  # evicts the oldest
     assert "41000002" not in seen and "41000001" in seen
@@ -189,3 +194,17 @@ async def test_daily_bars_request() -> None:
     assert set(out) == {"ACMR", "BRK.B"} and len(out["ACMR"]) == 2
     params = seen[0].url.params
     assert (params["timeframe"], params["feed"], params["adjustment"]) == ("1Day", "iex", "raw")
+
+
+def test_share_class_symbols_come_back_in_sec_form() -> None:
+    payload = {"id": 9, "headline": "Berkshire news", "symbols": ["BRK.B", "aapl"]}
+    (ev,) = normalize_news(_raw(payload))
+    assert ev.tickers == ["BRK-B", "AAPL"]  # as ref.listing stores them, so matching links
+
+
+async def test_news_raises_instead_of_returning_a_partial_window() -> None:
+    def endless(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"news": [{"id": 1}], "next_page_token": "more"})
+
+    with pytest.raises(AlpacaError, match="more than 3 pages"):
+        await _client(endless).news(["ACMR"], NOW, max_pages=3)
