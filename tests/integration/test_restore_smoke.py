@@ -22,6 +22,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+
+def _head_revision() -> str:
+    """The newest migration, so this test needn't change with every new one."""
+    root = Path(__file__).resolve().parents[2]
+    cfg = Config(str(root / "alembic.ini"))
+    cfg.set_main_option("script_location", str(root / "migrations"))
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert head is not None
+    return head
+
 
 pytestmark = [
     pytest.mark.integration,
@@ -154,7 +167,7 @@ def test_backup_then_restore_matches_row_counts_even_with_concurrent_writes(stac
     restore = _run("restore_test.sh", stack)
     assert restore.returncode == 0, restore.stderr[-3000:]
     assert "row counts match" in restore.stderr
-    assert "schema 0003" in restore.stderr
+    assert f"schema {_head_revision()}" in restore.stderr
 
 
 def test_restore_test_fails_when_row_counts_differ(stack: Stack) -> None:
