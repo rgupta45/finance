@@ -24,6 +24,8 @@ FAKE_ENV = {
     "MASTER_KEK": base64.b64encode(b"k" * 32).decode(),
     "BLIND_INDEX_KEY": base64.b64encode(b"b" * 32).decode(),
     "DOMAIN": "example.duckdns.org",
+    "ALPACA_KEY": "fake-alpaca-key",
+    "ALPACA_SECRET": "fake-alpaca-secret",
 }
 needs_docker = pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
 
@@ -69,7 +71,7 @@ def test_only_caddy_publishes_ports(tmp_path: Path) -> None:
 @needs_docker
 def test_app_images_come_from_the_registry_and_run_in_prod_mode(tmp_path: Path) -> None:
     services = _prod_config(tmp_path)
-    for name in ("migrate", "api", "worker"):
+    for name in ("migrate", "api", "worker", "stream"):
         assert services[name]["image"] == "registry.example/finance-api:abc"
         assert "build" not in services[name]
         assert services[name]["environment"]["APP_ENV"] == "prod"
@@ -83,6 +85,23 @@ def test_each_container_gets_only_its_own_secrets(tmp_path: Path) -> None:
     assert set(services["caddy"]["environment"]) == {"DOMAIN"}
     for name, svc in services.items():
         assert "env_file" not in svc, f"{name} would receive every secret"
+    # Only the stream talks to Alpaca, and it gets nothing else secret (D-142).
+    stream_env = services["stream"]["environment"]
+    assert stream_env["ALPACA_KEY"] == "fake-alpaca-key"
+    assert set(stream_env) == {"APP_ENV", "DATABASE_URL", "ALPACA_KEY", "ALPACA_SECRET"}
+    for name, svc in services.items():
+        if name != "stream":
+            assert not {"ALPACA_KEY", "ALPACA_SECRET"} & set(svc.get("environment") or {}), name
+
+
+@needs_docker
+def test_stream_is_hardened_and_limited(tmp_path: Path) -> None:
+    stream = _prod_config(tmp_path)["stream"]
+    assert stream["command"] == ["python", "-m", "finance.ingest.stream"]
+    assert stream["read_only"] is True
+    assert stream["cap_drop"] == ["ALL"]
+    assert int(stream["mem_limit"]) <= 250 * 1024 * 1024
+    assert "healthcheck" in stream and "ports" not in stream
 
 
 @needs_docker

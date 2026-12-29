@@ -72,7 +72,7 @@ class HealthState:
     last_item_at: datetime | None = None
     last_error_at: datetime | None = None
     last_error: str | None = None
-    items_1h: int = 0
+    items_1h: int = 0  # successful answers: items received, or empty calls (on_alive)
     errors_1h: int = 0
     lag_samples_1h: int = 0  # items this hour that had a lag (published_at known)
     p50_lag_ms: int | None = None
@@ -140,6 +140,19 @@ def on_items(state: HealthState, now: datetime, count: int, lags_ms: list[int]) 
         last_item_at=now,
         p50_lag_ms=p50,
     )
+    return _set_status(state, "ok", now) if state.status == "silent" else state
+
+
+def on_alive(state: HealthState, now: datetime) -> HealthState:
+    """The source answered (a poll succeeded, a stream is connected) but had nothing new.
+
+    Counts as a sign of life: silence means a broken feed, not a quiet news day or an
+    empty watch list. It also counts as one successful attempt (`items_1h`), so the error
+    rate compares failures with all calls, not only the ones that brought items. Lag is
+    untouched.
+    """
+    state = _roll(state, now)
+    state = replace(state, last_item_at=now, items_1h=state.items_1h + 1)
     return _set_status(state, "ok", now) if state.status == "silent" else state
 
 
@@ -262,6 +275,16 @@ async def record_items(
     after = on_items(before, now, count, lags_ms)
     if before.status == "silent" and after.status == "ok":
         log.info("source %s is back: items are arriving again", source)
+    await store.save(after)
+
+
+async def record_alive(session: AsyncSession, source: str, now: datetime | None = None) -> None:
+    now = now or datetime.now(UTC)
+    store = HealthStore(session)
+    before = await store.load(source, now)
+    after = on_alive(before, now)
+    if before.status == "silent" and after.status == "ok":
+        log.info("source %s is back: it answers again", source)
     await store.save(after)
 
 

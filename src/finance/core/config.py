@@ -39,18 +39,23 @@ class AppConfig(BaseSettings):
     # it is the project address, never the owner's. Both optional until a job needs them.
     sec_contact_email: SecretStr | None = None
     openfigi_key: SecretStr | None = None
+    # Alpaca market data (news, prices). Only the stream container gets them (D-142).
+    alpaca_key: SecretStr | None = None
+    alpaca_secret: SecretStr | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_json: bool = True
 
-    @field_validator("healthchecks_sources_url", mode="before")
+    @field_validator(
+        "healthchecks_sources_url",
+        "sec_contact_email",
+        "openfigi_key",
+        "alpaca_key",
+        "alpaca_secret",
+        mode="before",
+    )
     @classmethod
     def _empty_is_unset(cls, value: object) -> object:
         # Compose passes an unset optional secret as "" (`${VAR:-}`): treat it as absent.
-        return None if value == "" else value
-
-    @field_validator("sec_contact_email", "openfigi_key", mode="before")
-    @classmethod
-    def _empty_company_master_secret(cls, value: object) -> object:
         return None if value == "" else value
 
 

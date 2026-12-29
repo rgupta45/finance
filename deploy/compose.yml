@@ -113,6 +113,40 @@ services:
     cap_drop: [ALL]
     networks: [internal]
 
+  # Everything that talks to Alpaca: the live news socket, the minute news poll and daily
+  # bars (LLD 2.1, D-142). The only container that gets the Alpaca keys.
+  stream:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: finance-api:dev
+    command: ["python", "-m", "finance.ingest.stream"]
+    restart: unless-stopped
+    stop_grace_period: 20s
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      DATABASE_URL: postgresql://app_rw:${APP_RW_PASSWORD}@postgres:5432/finance
+      ALPACA_KEY: ${ALPACA_KEY:-}
+      ALPACA_SECRET: ${ALPACA_SECRET:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # The event loop touches this file every 10 s; stale means hung.
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/finance-stream.alive') > 60)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    mem_limit: 250m
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [internal]
+
 volumes:
   pgdata:
 

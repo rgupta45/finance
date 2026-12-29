@@ -67,6 +67,18 @@ services:
       OPENFIGI_KEY: ${OPENFIGI_KEY:-}
     logging: *logging
 
+  stream:
+    build: !reset null
+    image: ${FINANCE_IMAGE:?set FINANCE_IMAGE (deploy.sh does this)}
+    pull_policy: missing
+    environment:
+      APP_ENV: prod
+      # Optional on purpose: a missing data-source key must not block a deploy. Without
+      # it the stream idles and the silent-source alarm says so (D-142).
+      ALPACA_KEY: ${ALPACA_KEY:-}
+      ALPACA_SECRET: ${ALPACA_SECRET:-}
+    logging: *logging
+
   # HTTPS for the DuckDNS subdomain. Certificates come from Let's Encrypt via the HTTP-01 /
   # TLS-ALPN challenges on ports 80/443, so no DNS token is needed here. Port 80 only
   # answers those challenges and redirects everything else to HTTPS.
