@@ -97,12 +97,15 @@ class HeartbeatRule(BaseModel):
     max_silence_s: no item for longer than this, inside the active window, means silent.
     window: when silence counts. "regular" and "extended" follow the NYSE calendar;
     "weekdays" is Mon-Fri New York time whatever the calendar; "always" is 24/7.
+    lag_alarm: whether a slow hour (median lag over 3x the usual) marks the source degraded.
+    Off for sources whose lag is the provider's own publishing delay, not ours (D-145).
     """
 
     model_config = ConfigDict(frozen=True)
 
     max_silence_s: int = Field(gt=0)
     window: Literal["regular", "extended", "weekdays", "always"] = "regular"
+    lag_alarm: bool = True
 
 
 @runtime_checkable

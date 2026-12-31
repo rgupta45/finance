@@ -14,6 +14,16 @@ When unsure, don't merge: a missed merge costs a duplicate alert, a wrong one hi
 Texts under 12 words never merge on similarity, and never on the fingerprint alone unless
 their links match too ("Trading halted" twice in a day can be two halts).
 
+Two more rules from the 1a.1e soak (D-145):
+  - Same headline, different source: a headline of at least 8 words that another source
+    already carried in the last 48 hours joins that story, even when the bodies differ
+    (a news summary beside the full release). The companies must not disagree (one side
+    unknown is fine; the story keeps the company it started with) and the facts must not
+    conflict. The same source repeating a headline
+    ("Most Active Stocks") is not a copy.
+  - Sources whose items are records (filings, halts: `DISTINCT_ITEM_SOURCES`) never put
+    two of their own items in one story, however alike the text.
+
 The index is in memory per process (stream and worker each keep one) and is rebuilt at
 startup from the last 48 hours of clusters (`ClusterIndex.load`). Nothing here touches the
 database; the pipeline persists the decisions.
@@ -31,12 +41,14 @@ from datasketch import MinHash, MinHashLSH
 
 from finance.ingest.base import ExtractedNumber, NormalizedEvent
 from finance.ingest.normalize import canonical_ticker, clean_url, normalize_text, tokens
+from finance.ingest.sources import DISTINCT_ITEM_SOURCES
 
 NUM_PERM = 128
 SHINGLE_WORDS = 5
 SIMILARITY = 0.8
 WINDOW = timedelta(hours=48)
 MIN_TOKENS = 12
+MIN_TITLE_WORDS = 8  # shorter headlines are too generic to match on alone
 _SEED = 1  # seed and scheme are fixed, so stored signatures stay comparable across
 _SCHEME = "affine32"  # processes, restarts and datasketch upgrades
 
@@ -66,6 +78,12 @@ class Cluster:
     facts: set[Fact] = field(default_factory=set)
     fingerprints: set[bytes] = field(default_factory=set)
     url_fingerprints: set[bytes] = field(default_factory=set)
+    title_keys: set[bytes] = field(default_factory=set)
+    sources: set[str] = field(default_factory=set)
+
+    def accepts(self, source: str) -> bool:
+        """False when `source` keeps its items apart and already has one here."""
+        return source not in DISTINCT_ITEM_SOURCES or source not in self.sources
 
 
 def fingerprint(ev: NormalizedEvent, company_id: UUID | None) -> bytes:
@@ -83,6 +101,14 @@ def fingerprint(ev: NormalizedEvent, company_id: UUID | None) -> bytes:
 def url_fingerprint(url: str | None) -> bytes | None:
     cleaned = clean_url(url)
     return hashlib.sha256(cleaned.encode()).digest() if cleaned else None
+
+
+def title_key(title: str | None) -> bytes | None:
+    """SHA-256 of the normalized headline, or None when it is too short to match on."""
+    words = tokens(title or "")
+    if len(words) < MIN_TITLE_WORDS:
+        return None
+    return hashlib.sha256(" ".join(words).encode()).digest()
 
 
 def entities(ev: NormalizedEvent) -> list[str]:
@@ -156,6 +182,7 @@ class ClusterIndex:
     def __init__(self) -> None:
         self._clusters: dict[UUID, Cluster] = {}
         self._by_fp: dict[bytes, list[UUID]] = {}  # oldest cluster first
+        self._by_title: dict[bytes, list[UUID]] = {}  # likewise
         self._lsh = MinHashLSH(threshold=SIMILARITY, num_perm=NUM_PERM)
 
     def __len__(self) -> int:
@@ -170,13 +197,13 @@ class ClusterIndex:
         self._clusters[cluster.cluster_id] = cluster
         for fp in cluster.fingerprints:
             self._index_fp(fp, cluster.cluster_id)
+        for key in cluster.title_keys:
+            _append(self._by_title, key, cluster.cluster_id)
         if cluster.minhash is not None:
             self._lsh.insert(str(cluster.cluster_id), cluster.minhash)
 
     def _index_fp(self, fp: bytes, cluster_id: UUID) -> None:
-        ids = self._by_fp.setdefault(fp, [])
-        if cluster_id not in ids:
-            ids.append(cluster_id)
+        _append(self._by_fp, fp, cluster_id)
 
     def load(self, clusters: Iterable[Cluster]) -> None:
         for cluster in clusters:
@@ -191,8 +218,8 @@ class ClusterIndex:
                 self._lsh.remove(str(c.cluster_id))
         if old:
             gone = {c.cluster_id for c in old}
-            kept = {fp: [c for c in ids if c not in gone] for fp, ids in self._by_fp.items()}
-            self._by_fp = {fp: ids for fp, ids in kept.items() if ids}
+            self._by_fp = _without(self._by_fp, gone)
+            self._by_title = _without(self._by_title, gone)
         return len(old)
 
     def decide(
@@ -204,8 +231,15 @@ class ClusterIndex:
         ev_facts = facts(ev)
 
         for hit in self._by_fp.get(fp, ()):
-            if not short or (url_fp is not None and url_fp in self._clusters[hit].url_fingerprints):
+            same = self._clusters[hit]
+            if not same.accepts(ev.source):
+                continue
+            if not short or (url_fp is not None and url_fp in same.url_fingerprints):
                 return ClusterDecision(Decision.DUPLICATE, hit)
+
+        same_headline = self._same_headline(ev, ev_facts, company_id)
+        if same_headline is not None:
+            return same_headline
 
         if not short:
             mh = minhash_of(words)
@@ -214,6 +248,8 @@ class ClusterIndex:
                 for key in self._lsh.query(mh):
                     cand = self._clusters.get(UUID(key))
                     if cand is None or cand.minhash is None or cand.company_id != company_id:
+                        continue
+                    if not cand.accepts(ev.source):
                         continue
                     if abs(ev.received_at - cand.first_received_at) > WINDOW:
                         continue
@@ -229,6 +265,29 @@ class ClusterIndex:
                 return ClusterDecision(decision, cand.cluster_id, sim, added)
 
         return ClusterDecision(Decision.NEW, uuid4())
+
+    def _same_headline(
+        self, ev: NormalizedEvent, ev_facts: set[Fact], company_id: UUID | None
+    ) -> ClusterDecision | None:
+        """The oldest story another source carried under this headline, if they agree."""
+        key = title_key(ev.title)
+        if key is None:
+            return None
+        for hit in self._by_title.get(key, ()):
+            cand = self._clusters[hit]
+            if ev.source in cand.sources:  # a source repeating itself is not a copy
+                continue
+            if None not in (cand.company_id, company_id) and cand.company_id != company_id:
+                continue
+            if abs(ev.received_at - cand.first_received_at) > WINDOW:
+                continue
+            if _conflicts(ev_facts, cand.facts):
+                continue
+            added = frozenset(ev_facts - cand.facts)
+            return ClusterDecision(
+                Decision.UPDATE if added else Decision.DUPLICATE, hit, None, added
+            )
+        return None
 
     def apply(
         self,
@@ -246,7 +305,11 @@ class ClusterIndex:
                 first_received_at=ev.received_at,
                 minhash=signature(ev),
                 facts=facts(ev),
+                sources={ev.source},
             )
+            key = title_key(ev.title)
+            if key is not None:
+                cluster.title_keys.add(key)
             cluster.fingerprints.add(fp)
             if url_fp is not None:
                 cluster.url_fingerprints.add(url_fp)
@@ -254,8 +317,24 @@ class ClusterIndex:
             return cluster
         cluster = self._clusters[decision.cluster_id]
         cluster.facts |= facts(ev)
+        cluster.sources.add(ev.source)
         cluster.fingerprints.add(fp)
         self._index_fp(fp, cluster.cluster_id)
+        key = title_key(ev.title)
+        if key is not None and key not in cluster.title_keys:
+            cluster.title_keys.add(key)
+            _append(self._by_title, key, cluster.cluster_id)
         if url_fp is not None:
             cluster.url_fingerprints.add(url_fp)
         return cluster
+
+
+def _append(index: dict[bytes, list[UUID]], key: bytes, cluster_id: UUID) -> None:
+    ids = index.setdefault(key, [])
+    if cluster_id not in ids:
+        ids.append(cluster_id)
+
+
+def _without(index: dict[bytes, list[UUID]], gone: set[UUID]) -> dict[bytes, list[UUID]]:
+    kept = {key: [c for c in ids if c not in gone] for key, ids in index.items()}
+    return {key: ids for key, ids in kept.items() if ids}

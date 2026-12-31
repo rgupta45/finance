@@ -46,6 +46,7 @@ from finance.ingest.dedupe import (
     minhash_from_bytes,
     minhash_to_bytes,
     signature,
+    title_key,
     url_fingerprint,
 )
 from finance.ingest.matching import (
@@ -56,6 +57,7 @@ from finance.ingest.matching import (
     SqlCompanyRepository,
 )
 from finance.ingest.normalize import tokens
+from finance.ingest.sources import DISTINCT_ITEM_SOURCES
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +75,8 @@ class IngestResult:
 
 
 _LOAD_CLUSTERS = """
-SELECT c.cluster_id, c.company_id, c.first_received_at, c.minhash,
+SELECT c.cluster_id, c.company_id, c.first_received_at, c.minhash, c.sources,
+       array_agg(e.title) AS titles,
        array_agg(e.fingerprint) AS fps,
        array_remove(array_agg(e.url_fingerprint), NULL) AS url_fps,
        jsonb_agg(e.numbers) AS numbers,
@@ -102,6 +105,8 @@ async def _clusters(
                 facts=facts_from(numbers, names),
                 fingerprints={bytes(f) for f in row.fps},
                 url_fingerprints={bytes(f) for f in row.url_fps},
+                title_keys={k for k in map(title_key, row.titles) if k is not None},
+                sources=set(row.sources),
             )
         )
     return out
@@ -200,8 +205,12 @@ class IngestPipeline:
     async def _stored_duplicate(
         self, session: AsyncSession, ev: NormalizedEvent, fp: bytes, url_fp: bytes | None
     ) -> ClusterDecision | None:
-        """An exact copy another process stored in the last 48 hours (same short-text rule)."""
+        """An exact copy another process stored in the last 48 hours (same short-text rule).
+
+        A source that keeps its items apart (D-145) never matches its own earlier items.
+        """
         short = len(tokens(f"{ev.title or ''} {ev.body or ''}")) < MIN_TOKENS
+        distinct = ev.source in DISTINCT_ITEM_SOURCES
         if short and url_fp is None:
             return None
         row = (
@@ -209,9 +218,17 @@ class IngestPipeline:
                 text(
                     "SELECT cluster_id FROM events.event WHERE fingerprint = :fp "
                     "AND received_at > :since AND (NOT :short OR url_fingerprint = :ufp) "
+                    "AND NOT (:distinct AND source = :source) "
                     "ORDER BY received_at LIMIT 1"
                 ),
-                {"fp": fp, "since": ev.received_at - WINDOW, "short": short, "ufp": url_fp},
+                {
+                    "fp": fp,
+                    "since": ev.received_at - WINDOW,
+                    "short": short,
+                    "ufp": url_fp,
+                    "distinct": distinct,
+                    "source": ev.source,
+                },
             )
         ).first()
         if row is None:
@@ -301,7 +318,11 @@ class IngestPipeline:
                 "ELSE array_append(sources, CAST(:source AS text)) END) "
                 "WHERE cluster_id = :id"
             ),
-            {"id": decision.cluster_id, "at": ev.received_at, "source": ev.source},
+            {
+                "id": decision.cluster_id,
+                "at": ev.received_at,
+                "source": ev.source,
+            },
         )
 
 

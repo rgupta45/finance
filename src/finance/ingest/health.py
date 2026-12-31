@@ -201,7 +201,8 @@ def judge(
     if attempts >= ERROR_MIN_ATTEMPTS and state.errors_1h / attempts > ERROR_RATE_MAX:
         return "degraded", f"{state.errors_1h} errors in {attempts} attempts this hour"
     if (
-        state.p50_lag_ms is not None
+        rule.lag_alarm
+        and state.p50_lag_ms is not None
         and state.lag_baseline_ms
         and state.p50_lag_ms > LAG_FACTOR * state.lag_baseline_ms
     ):

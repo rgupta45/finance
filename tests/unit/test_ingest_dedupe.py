@@ -40,9 +40,10 @@ def _ev(
     url: str | None = None,
     at: datetime = NOW,
     tickers: list[str] | None = None,
+    source: str = "test",
 ) -> NormalizedEvent:
     return NormalizedEvent(
-        source="test",
+        source=source,
         source_item_id=item or uuid4().hex,
         kind=EventKind.NEWS,
         published_at=at,
@@ -188,3 +189,84 @@ def test_one_ticker_spelled_two_ways_is_one_story() -> None:
     first = _run(index, _ev(STORY.format(x="$2 billion"), tickers=["BRK-B"]))
     copy = _run(index, _ev(STORY.format(x="$2 billion") + ", people said", tickers=["BRK.B"]))
     assert (copy.decision, copy.cluster_id) == (Decision.DUPLICATE, first.cluster_id)
+
+
+# -- D-145: rules from the 1a.1e soak -------------------------------------------------------
+
+HEADLINE = "Frore Systems collaborates with Broadcom to deliver LiquidJet cooling for AI"
+
+
+def test_same_headline_from_another_source_joins_the_story() -> None:
+    # A news summary and the full release: different bodies, same headline (seen live).
+    index = ClusterIndex()
+    release = _run(index, _ev(LONG.format(x="$2 billion"), title=HEADLINE, source="press_x"))
+    summary = _ev("Frore Systems said it is working with Broadcom.", title=HEADLINE.upper())
+    joined = _run(index, summary.model_copy(update={"source": "finnhub_news"}))
+    assert joined.cluster_id == release.cluster_id
+    assert joined.decision is Decision.DUPLICATE
+    cluster = index.get(release.cluster_id)
+    assert cluster is not None and cluster.sources == {"press_x", "finnhub_news"}
+
+
+def test_same_headline_from_the_same_source_stays_apart() -> None:
+    index = ClusterIndex()
+    a = _run(index, _ev("Shares of these companies moved most today: one.", title=HEADLINE))
+    b = _run(index, _ev("A different list of companies that moved most today.", title=HEADLINE))
+    assert b.decision is Decision.NEW and b.cluster_id != a.cluster_id
+
+
+def test_short_headlines_dont_match_on_their_own() -> None:
+    index = ClusterIndex()
+    a = _run(index, _ev("First body about one thing.", title="Most Active Stocks", source="a"))
+    b = _run(index, _ev("Another body about something else.", title="Most Active Stocks"))
+    assert b.cluster_id != a.cluster_id
+
+
+def test_same_headline_needs_agreeing_companies_and_facts() -> None:
+    index = ClusterIndex()
+    a = _run(index, _ev("The deal is worth $2 billion.", title=HEADLINE, source="a"))
+    other_company = _run(index, _ev("Body two.", title=HEADLINE, source="b"), uuid4())
+    other_figure = _run(index, _ev("The deal is worth $5 billion.", title=HEADLINE, source="c"))
+    assert other_company.cluster_id != a.cluster_id
+    assert other_figure.cluster_id != a.cluster_id
+
+
+def test_unknown_company_on_either_side_still_joins() -> None:
+    index = ClusterIndex()
+    a = _run(index, _ev("Body one.", title=HEADLINE, source="a"), None)
+    b = _run(index, _ev("Body two.", title=HEADLINE, source="b"), COMPANY)
+    c = _run(index, _ev("Body three.", title=HEADLINE, source="c"), None)
+    assert a.cluster_id == b.cluster_id == c.cluster_id
+
+
+def test_same_headline_older_than_the_window_is_a_new_story() -> None:
+    index = ClusterIndex()
+    _run(index, _ev("Body one.", title=HEADLINE, source="a"))
+    later = _ev("Body two.", title=HEADLINE, source="b", at=NOW + timedelta(hours=49))
+    assert _run(index, later).decision is Decision.NEW
+
+
+def test_filings_never_merge_with_each_other() -> None:
+    # 69 different "BofA Finance LLC filed 424B2" filings became one story in the soak.
+    index = ClusterIndex()
+    body = LONG.format(x="$1 million")
+    first = _run(index, _ev(body, title="BofA Finance LLC filed 424B2", source="sec_edgar"))
+    second = _run(index, _ev(body, title="BofA Finance LLC filed 424B2", source="sec_edgar"))
+    assert second.decision is Decision.NEW and second.cluster_id != first.cluster_id
+
+
+def test_a_filing_still_joins_a_story_another_source_started() -> None:
+    index = ClusterIndex()
+    body = LONG.format(x="$2 billion")
+    news = _run(index, _ev(body, source="alpaca_news"))
+    filing = _run(index, _ev(body, source="sec_edgar"))
+    assert filing.cluster_id == news.cluster_id
+    # ...but a second filing doesn't join that story too.
+    assert _run(index, _ev(body, source="sec_edgar")).cluster_id != news.cluster_id
+
+
+def test_headline_index_is_pruned_with_its_clusters() -> None:
+    index = ClusterIndex()
+    _run(index, _ev("Body one.", title=HEADLINE, source="a"))
+    assert index.prune(NOW + timedelta(hours=49)) == 1
+    assert _run(index, _ev("Body two.", title=HEADLINE, source="b")).decision is Decision.NEW

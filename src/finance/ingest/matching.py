@@ -5,7 +5,8 @@ Order, stopping at the first step that links something:
      text as "(NASDAQ: X)" or "$X" (0.9);
   2. exact alias: a phrase of the headline (or the start of the body) equals a known name;
   3. trigram: a phrase is close to a known name (similarity scaled down, so it rarely links
-     on its own).
+     on its own). Only the 3 closest companies are kept, at similarity 0.75 or more: in
+     the 1a.1e soak, 0.6 and no cap gave about 20 review rows per item (D-145).
 A match at or above `ingest.match_link_threshold` is `linked`; below it, `review`, for
 the owner to confirm. When a name or ticker belongs to several companies, each gets a low
 confidence, so it goes to review: a wrong link is worse than a missed one.
@@ -41,7 +42,7 @@ TRIGRAM_MIN = REGISTRY.register(
     SettingDef(
         "ingest.match_trigram_min",
         float,
-        0.6,
+        0.75,
         _INSTALLATION,
         "Smallest trigram similarity between a phrase and a company name worth reviewing.",
     )
@@ -53,6 +54,7 @@ CONF_ALIAS = 0.95
 TRIGRAM_SCALE = 0.9
 CONF_AMBIGUOUS = 0.5
 MAX_PHRASE_WORDS = 4
+MAX_TRIGRAM_CANDIDATES = 3  # closest companies kept from the trigram step (D-145)
 BODY_WORDS = 40  # how much of the body to search for names, after the headline
 MIN_UNIGRAM_CHARS = 4  # single words shorter than this are too ambiguous to look up
 
@@ -188,7 +190,10 @@ class CompanyMatcher:
             return self._result(found)
 
         similar = await self._repo.by_trigram(grams, self._trigram_min)
-        trigram = {cid: (s * TRIGRAM_SCALE, Method.TRIGRAM) for cid, s in similar.items()}
+        closest = sorted(similar.items(), key=lambda x: (-x[1], str(x[0])))
+        trigram = {
+            cid: (s * TRIGRAM_SCALE, Method.TRIGRAM) for cid, s in closest[:MAX_TRIGRAM_CANDIDATES]
+        }
         return self._result(_merge(found, trigram))
 
 

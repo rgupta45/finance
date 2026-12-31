@@ -98,6 +98,16 @@ def test_lag_baseline_and_degraded_on_slow() -> None:
     assert h.judge(st, RULE, OPEN + timedelta(minutes=61))[0] == "ok"  # 7000 < 3 x 2500
     st = h.on_items(st, OPEN + timedelta(minutes=62), 1, [30000])
     assert h.judge(st, RULE, OPEN + timedelta(minutes=62))[0] == "degraded"
+    # A source whose lag is the provider's own delay never goes degraded on lag (D-145).
+    no_lag_alarm = RULE.model_copy(update={"lag_alarm": False})
+    assert h.judge(st, no_lag_alarm, OPEN + timedelta(minutes=62))[0] == "ok"
+
+
+def test_finnhub_news_has_no_lag_alarm() -> None:
+    from finance.ingest.sources import SOURCE_RULES
+
+    assert SOURCE_RULES["finnhub_news"].lag_alarm is False
+    assert SOURCE_RULES["alpaca_news"].lag_alarm is True
 
 
 def test_error_text_is_redacted_and_truncated() -> None:

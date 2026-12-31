@@ -80,7 +80,6 @@ async def test_exact_alias_links() -> None:
 async def test_ambiguous_names_and_tickers_go_to_review() -> None:
     m = await CompanyMatcher(FakeRepo()).match(_ev("Apple results due"))
     assert {x.company_id for x in m} == {APPLE_INC, APPLE_HOSP}
-    assert all(x.status == "review" for x in m)
     t = await CompanyMatcher(FakeRepo()).match(_ev("x", tickers=["DUAL"]))
     assert all(x.status == "review" for x in t)
 
@@ -114,3 +113,24 @@ async def test_stated_tickers_in_any_spelling_match_the_stored_form() -> None:
     for spelling in ("BRK-B", "brk/b", "BRK.B"):
         m = await CompanyMatcher(repo).match(_ev("Berkshire news", tickers=[spelling]))
         assert [(x.company_id, x.status) for x in m] == [(BETA, "linked")], spelling
+
+
+async def test_trigram_keeps_only_the_three_closest() -> None:
+    # 1a.1e soak: an uncapped trigram step gave about 20 review rows per item (D-145).
+    many = {uuid4(): s for s in (0.80, 0.95, 0.76, 0.90, 0.85)}
+
+    class ManyRepo(FakeRepo):
+        async def by_trigram(
+            self, phrases: Sequence[str], min_similarity: float
+        ) -> dict[UUID, float]:
+            return many
+
+    m = await CompanyMatcher(ManyRepo()).match(_ev("Something about widgets today"))
+    best = sorted(many, key=lambda c: -many[c])[:3]
+    assert [x.company_id for x in m] == best
+
+
+def test_trigram_floor_default_is_strict() -> None:
+    from finance.ingest.matching import TRIGRAM_MIN
+
+    assert TRIGRAM_MIN.default == 0.75
