@@ -62,11 +62,10 @@ def _ev(source: str, body: str, *, item: str | None = None, **kw: object) -> Nor
         kind=EventKind.NEWS,
         published_at=now - timedelta(seconds=2),
         received_at=now,
-        title="Widgets unit to be sold",
         body=body,
         numbers=extract_numbers(body),
         raw={"id": item},
-        **kw,  # type: ignore[arg-type]
+        **({"title": "Widgets unit to be sold"} | kw),  # type: ignore[arg-type]
     )
 
 
@@ -220,3 +219,52 @@ async def test_share_class_news_from_alpaca_and_finnhub_links(rw: AsyncEngine) -
     assert len(results) == 2
     for r in results:
         assert [(m.company_id, m.status) for m in r.matches] == [(company, "linked")]
+
+
+async def test_same_headline_merges_across_sources_and_restarts(rw: AsyncEngine) -> None:
+    # D-145: a summary and the full release share a headline but not a body.
+    tag = secrets.token_hex(4)
+    headline = f"Nortavel {tag} unveils a liquid cooling system for large AI data centers"
+    src_a, src_b = f"test-a-{uuid4().hex[:8]}", f"test-b-{uuid4().hex[:8]}"
+    first = await IngestPipeline(rw).ingest(
+        src_a, [_ev(src_a, STORY.format(name="Nortavel", x="$3 million"), title=headline)]
+    )
+    # Another process (fresh index, loaded from the database) sees the headline.
+    later = IngestPipeline(rw)
+    await later.load_index()
+    copy = _ev(src_b, "Nortavel showed its new system.", title=headline.upper())
+    [second] = await later.ingest(src_b, [copy])
+    assert second.cluster_id == first[0].cluster_id
+    async with shared_session(rw) as s:
+        row = (
+            await s.execute(
+                text("SELECT source_count FROM events.event_cluster WHERE cluster_id = :c"),
+                {"c": first[0].cluster_id},
+            )
+        ).one()
+    assert row.source_count == 2
+
+
+async def test_identical_filings_stay_separate_stories(rw: AsyncEngine) -> None:
+    # D-145: in the soak, 69 different 424B2 filings with the same text became one story.
+    body = STORY.format(name=f"Filer{secrets.token_hex(3)}", x="$1 million")
+    title = f"Filer {secrets.token_hex(3)} filed 424B2"
+    [a] = await IngestPipeline(rw).ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
+    # A second process (the exact-copy check across processes) and the same process.
+    other = IngestPipeline(rw)
+    [b] = await other.ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
+    [c] = await other.ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
+    assert len({a.cluster_id, b.cluster_id, c.cluster_id}) == 3
+
+
+async def test_a_filing_in_a_news_story_keeps_the_next_filing_out(rw: AsyncEngine) -> None:
+    # Review of D-145: the cross-process copy check must not add a second filing to a
+    # story through another source's copy.
+    src = f"test-news-{uuid4().hex[:8]}"
+    body = STORY.format(name=f"Filer{secrets.token_hex(3)}", x="$4 million")
+    title = f"Filer {secrets.token_hex(3)} agrees to sell its widgets division"
+    [news] = await IngestPipeline(rw).ingest(src, [_ev(src, body, title=title)])
+    [first] = await IngestPipeline(rw).ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
+    assert first.cluster_id == news.cluster_id
+    [second] = await IngestPipeline(rw).ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
+    assert second.cluster_id != news.cluster_id

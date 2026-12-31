@@ -1368,3 +1368,18 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **Library:** `feedparser` 6 (BSD-2-Clause) and its dependency `feedparser-sgmllib` (PSF-2.0); both are OSI-approved.
 - **Still open:** D-133's check of Finnhub's terms for personal storage of news and calendar data. Do it before Finnhub data appears in anything shared.
 - **Two-way door:** rates, windows and the feed list are settings or constants. Moving the polls to their own container means giving that container the key and accepting cross-source clusters only for exact copies, or moving the cluster index into the database.
+
+### D-145: Soak fixes: same-headline merges across sources, filings and halts never merge with each other, stricter fuzzy company matching, no lag alarm for Finnhub news
+- **Date:** 2026-12-31 · **Status:** Accepted · **Component:** C1
+- **Context:** two days of the 1a.1e soak on the server (2,890 items) showed:
+  - not one story combined two sources: 16 headlines arrived word for word from Finnhub and a press wire and stayed apart, because a news summary and the full release share a headline but not a body;
+  - 69 different `BofA Finance LLC filed 424B2` filings were merged into one story, because their text is the same;
+  - the trigram step added about 20 "review" company links per item (up to 208), 13,934 in all;
+  - `finnhub_news` flipped to degraded and back four times on lag, which is Finnhub's own publishing delay (hours, varying), not a fault in our feed.
+- **Decision:**
+  - **Same headline, different source, one story.** A headline of at least 8 words that another source carried in the last 48 hours joins that story, whatever the bodies say, if the item's company matches every company already in the story (an unknown company on either side is fine) and the facts don't conflict (the D-033 test). The story keeps the company it started with. The newest matching story wins, so a headline repeated daily joins today's story, not yesterday's. A source repeating its own headline ("Most Active Stocks") is not a copy. Headlines are kept per story in the in-memory index and rebuilt from `events.event` at startup, so no migration.
+  - **Records never merge with each other.** Items from `sec_edgar` and `nasdaq_halts` (`DISTINCT_ITEM_SOURCES` in `ingest/sources.py`) are each their own record: two of them are never one story, whether directly or through another source's copy, in the in-memory index or in the cross-process exact-copy check. Such an item may still join a story another source started, and other sources may join theirs.
+  - **Fuzzy company matching:** setting `ingest.match_trigram_min` goes from 0.6 to 0.75, and only the 3 closest companies from the trigram step are kept. Stated tickers, CIKs and exact aliases are unchanged.
+  - **Lag alarm per source:** `HeartbeatRule.lag_alarm` (default on). Off for `finnhub_news`; silence and error-rate alarms are unchanged for it.
+- **Not changed:** stored events and stories are add-only, so the 69-filing story from before this fix stays as it was. The Business Wire feed we read (the home feed, about 5 items) went quiet because Business Wire posted nothing to it; a fuller feed is a separate follow-up.
+- **Two-way door:** the headline length, the trigram floor and the cap are constants or a setting; the distinct-item list is one set.

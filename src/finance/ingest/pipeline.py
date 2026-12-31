@@ -46,6 +46,7 @@ from finance.ingest.dedupe import (
     minhash_from_bytes,
     minhash_to_bytes,
     signature,
+    title_key,
     url_fingerprint,
 )
 from finance.ingest.matching import (
@@ -56,6 +57,7 @@ from finance.ingest.matching import (
     SqlCompanyRepository,
 )
 from finance.ingest.normalize import tokens
+from finance.ingest.sources import DISTINCT_ITEM_SOURCES
 
 log = logging.getLogger(__name__)
 
@@ -73,12 +75,20 @@ class IngestResult:
 
 
 _LOAD_CLUSTERS = """
-SELECT c.cluster_id, c.company_id, c.first_received_at, c.minhash,
+SELECT c.cluster_id, c.company_id, c.first_received_at, c.minhash, c.sources,
+       array_agg(e.title) AS titles,
+       array_remove(array_agg(top.company_id), NULL) AS companies,
        array_agg(e.fingerprint) AS fps,
        array_remove(array_agg(e.url_fingerprint), NULL) AS url_fps,
        jsonb_agg(e.numbers) AS numbers,
        jsonb_agg(e.entities) AS entities
 FROM events.event_cluster c JOIN events.event e ON e.cluster_id = c.cluster_id
+LEFT JOIN LATERAL (
+  -- each member's company as ingest chose it: its best linked match
+  SELECT ec.company_id FROM events.event_company ec
+  WHERE ec.event_id = e.event_id AND ec.status = 'linked'
+  ORDER BY ec.confidence DESC, ec.company_id::text LIMIT 1
+) top ON true
 WHERE c.first_received_at > :since
   AND (CAST(:id AS uuid) IS NULL OR c.cluster_id = CAST(:id AS uuid))
 GROUP BY c.cluster_id
@@ -102,6 +112,9 @@ async def _clusters(
                 facts=facts_from(numbers, names),
                 fingerprints={bytes(f) for f in row.fps},
                 url_fingerprints={bytes(f) for f in row.url_fps},
+                title_keys={k for k in map(title_key, row.titles) if k is not None},
+                sources=set(row.sources),
+                companies=set(row.companies),
             )
         )
     return out
@@ -200,8 +213,12 @@ class IngestPipeline:
     async def _stored_duplicate(
         self, session: AsyncSession, ev: NormalizedEvent, fp: bytes, url_fp: bytes | None
     ) -> ClusterDecision | None:
-        """An exact copy another process stored in the last 48 hours (same short-text rule)."""
+        """An exact copy another process stored in the last 48 hours (same short-text rule).
+
+        A source that keeps its items apart (D-145) never matches its own earlier items.
+        """
         short = len(tokens(f"{ev.title or ''} {ev.body or ''}")) < MIN_TOKENS
+        distinct = ev.source in DISTINCT_ITEM_SOURCES
         if short and url_fp is None:
             return None
         row = (
@@ -209,9 +226,17 @@ class IngestPipeline:
                 text(
                     "SELECT cluster_id FROM events.event WHERE fingerprint = :fp "
                     "AND received_at > :since AND (NOT :short OR url_fingerprint = :ufp) "
+                    "AND NOT (:distinct AND source = :source) "
                     "ORDER BY received_at LIMIT 1"
                 ),
-                {"fp": fp, "since": ev.received_at - WINDOW, "short": short, "ufp": url_fp},
+                {
+                    "fp": fp,
+                    "since": ev.received_at - WINDOW,
+                    "short": short,
+                    "ufp": url_fp,
+                    "distinct": distinct,
+                    "source": ev.source,
+                },
             )
         ).first()
         if row is None:
@@ -219,8 +244,9 @@ class IngestPipeline:
         if self.index.get(row.cluster_id) is None:
             found = await _clusters(session, ev.received_at - 2 * WINDOW, row.cluster_id)
             self.index.load(found)
-            if self.index.get(row.cluster_id) is None:
-                return None
+        cluster = self.index.get(row.cluster_id)
+        if cluster is None or not cluster.accepts(ev.source):
+            return None
         return ClusterDecision(Decision.DUPLICATE, row.cluster_id)
 
     async def _insert_event(
@@ -301,7 +327,11 @@ class IngestPipeline:
                 "ELSE array_append(sources, CAST(:source AS text)) END) "
                 "WHERE cluster_id = :id"
             ),
-            {"id": decision.cluster_id, "at": ev.received_at, "source": ev.source},
+            {
+                "id": decision.cluster_id,
+                "at": ev.received_at,
+                "source": ev.source,
+            },
         )
 
 

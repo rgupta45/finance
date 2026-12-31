@@ -37,10 +37,17 @@ SOURCE_RULES["nasdaq_halts"] = HeartbeatRule(max_silence_s=600, window="extended
 # Finnhub and the press wires (1a.1d-2, D-144). Polls report life after every successful
 # read, so "silent" means the reads keep failing, not that there was no news.
 # Finnhub company news, every minute around the clock: ten failed polls in a row.
-SOURCE_RULES["finnhub_news"] = HeartbeatRule(max_silence_s=600, window="always")
+# Its items routinely arrive hours after publication (Finnhub's own delay, which swings
+# from hour to hour), so a slow hour says nothing about our feed: no lag alarm (D-145).
+SOURCE_RULES["finnhub_news"] = HeartbeatRule(max_silence_s=600, window="always", lag_alarm=False)
 # The earnings calendar, read every 15 minutes: eight failed reads, two hours.
 SOURCE_RULES["finnhub_earnings"] = HeartbeatRule(max_silence_s=2 * 3600, window="always")
 # Press wires, read every minute. Judged on weekdays only (releases are a weekday
 # business); 30 minutes of failed reads is an outage, shorter blips are not.
 for _wire in ("press_globenewswire", "press_prnewswire", "press_businesswire"):
     SOURCE_RULES[_wire] = HeartbeatRule(max_silence_s=1800, window="weekdays")
+
+# Sources whose every item is its own record (D-145): two filings or two halts are never
+# one story, however alike their text ("BofA Finance LLC filed 424B2" many times a day).
+# Their items still join clusters started by other sources, and vice versa.
+DISTINCT_ITEM_SOURCES: frozenset[str] = frozenset({"sec_edgar", "nasdaq_halts"})
