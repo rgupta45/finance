@@ -255,3 +255,16 @@ async def test_identical_filings_stay_separate_stories(rw: AsyncEngine) -> None:
     [b] = await other.ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
     [c] = await other.ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
     assert len({a.cluster_id, b.cluster_id, c.cluster_id}) == 3
+
+
+async def test_a_filing_in_a_news_story_keeps_the_next_filing_out(rw: AsyncEngine) -> None:
+    # Review of D-145: the cross-process copy check must not add a second filing to a
+    # story through another source's copy.
+    src = f"test-news-{uuid4().hex[:8]}"
+    body = STORY.format(name=f"Filer{secrets.token_hex(3)}", x="$4 million")
+    title = f"Filer {secrets.token_hex(3)} agrees to sell its widgets division"
+    [news] = await IngestPipeline(rw).ingest(src, [_ev(src, body, title=title)])
+    [first] = await IngestPipeline(rw).ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
+    assert first.cluster_id == news.cluster_id
+    [second] = await IngestPipeline(rw).ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
+    assert second.cluster_id != news.cluster_id

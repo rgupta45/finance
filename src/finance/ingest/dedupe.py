@@ -17,10 +17,11 @@ their links match too ("Trading halted" twice in a day can be two halts).
 Two more rules from the 1a.1e soak (D-145):
   - Same headline, different source: a headline of at least 8 words that another source
     already carried in the last 48 hours joins that story, even when the bodies differ
-    (a news summary beside the full release). The companies must not disagree (one side
-    unknown is fine; the story keeps the company it started with) and the facts must not
-    conflict. The same source repeating a headline
-    ("Most Active Stocks") is not a copy.
+    (a news summary beside the full release). The item's company must match every company
+    already in the story (an unknown company on either side is fine; the story keeps the
+    company it started with), and the facts must not conflict. The newest such story
+    wins, so a headline repeated every day joins today's story, not yesterday's. The same
+    source repeating a headline ("Most Active Stocks") is not a copy.
   - Sources whose items are records (filings, halts: `DISTINCT_ITEM_SOURCES`) never put
     two of their own items in one story, however alike the text.
 
@@ -80,6 +81,7 @@ class Cluster:
     url_fingerprints: set[bytes] = field(default_factory=set)
     title_keys: set[bytes] = field(default_factory=set)
     sources: set[str] = field(default_factory=set)
+    companies: set[UUID] = field(default_factory=set)  # every member's company, if known
 
     def accepts(self, source: str) -> bool:
         """False when `source` keeps its items apart and already has one here."""
@@ -273,11 +275,11 @@ class ClusterIndex:
         key = title_key(ev.title)
         if key is None:
             return None
-        for hit in self._by_title.get(key, ()):
+        for hit in reversed(self._by_title.get(key, ())):  # newest story first
             cand = self._clusters[hit]
             if ev.source in cand.sources:  # a source repeating itself is not a copy
                 continue
-            if None not in (cand.company_id, company_id) and cand.company_id != company_id:
+            if company_id is not None and cand.companies - {company_id}:
                 continue
             if abs(ev.received_at - cand.first_received_at) > WINDOW:
                 continue
@@ -306,6 +308,7 @@ class ClusterIndex:
                 minhash=signature(ev),
                 facts=facts(ev),
                 sources={ev.source},
+                companies={company_id} if company_id else set(),
             )
             key = title_key(ev.title)
             if key is not None:
@@ -318,6 +321,8 @@ class ClusterIndex:
         cluster = self._clusters[decision.cluster_id]
         cluster.facts |= facts(ev)
         cluster.sources.add(ev.source)
+        if company_id is not None:
+            cluster.companies.add(company_id)
         cluster.fingerprints.add(fp)
         self._index_fp(fp, cluster.cluster_id)
         key = title_key(ev.title)

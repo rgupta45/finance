@@ -270,3 +270,25 @@ def test_headline_index_is_pruned_with_its_clusters() -> None:
     _run(index, _ev("Body one.", title=HEADLINE, source="a"))
     assert index.prune(NOW + timedelta(hours=49)) == 1
     assert _run(index, _ev("Body two.", title=HEADLINE, source="b")).decision is Decision.NEW
+
+
+def test_a_story_never_collects_two_different_companies_by_headline() -> None:
+    # Review of D-145: a story started without a company must not take X and then Y.
+    index = ClusterIndex()
+    x, y = uuid4(), uuid4()
+    a = _run(index, _ev("Body one.", title=HEADLINE, source="a"), None)
+    b = _run(index, _ev("Body two.", title=HEADLINE, source="b"), x)
+    c = _run(index, _ev("Body three.", title=HEADLINE, source="c"), y)
+    assert b.cluster_id == a.cluster_id
+    assert c.cluster_id != a.cluster_id
+
+
+def test_a_daily_headline_joins_todays_story_not_yesterdays() -> None:
+    index = ClusterIndex()
+    day1 = _run(index, _ev("Monday's list: one.", title=HEADLINE, source="a"))
+    _run(index, _ev("Monday's copy.", title=HEADLINE, source="b"))
+    tuesday = NOW + timedelta(hours=24)
+    day2 = _run(index, _ev("Tuesday's list: two.", title=HEADLINE, source="a", at=tuesday))
+    assert day2.cluster_id != day1.cluster_id  # a repeats itself: a new story
+    copy = _run(index, _ev("Tuesday's copy.", title=HEADLINE, source="b", at=tuesday))
+    assert copy.cluster_id == day2.cluster_id

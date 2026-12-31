@@ -77,11 +77,18 @@ class IngestResult:
 _LOAD_CLUSTERS = """
 SELECT c.cluster_id, c.company_id, c.first_received_at, c.minhash, c.sources,
        array_agg(e.title) AS titles,
+       array_remove(array_agg(top.company_id), NULL) AS companies,
        array_agg(e.fingerprint) AS fps,
        array_remove(array_agg(e.url_fingerprint), NULL) AS url_fps,
        jsonb_agg(e.numbers) AS numbers,
        jsonb_agg(e.entities) AS entities
 FROM events.event_cluster c JOIN events.event e ON e.cluster_id = c.cluster_id
+LEFT JOIN LATERAL (
+  -- each member's company as ingest chose it: its best linked match
+  SELECT ec.company_id FROM events.event_company ec
+  WHERE ec.event_id = e.event_id AND ec.status = 'linked'
+  ORDER BY ec.confidence DESC, ec.company_id::text LIMIT 1
+) top ON true
 WHERE c.first_received_at > :since
   AND (CAST(:id AS uuid) IS NULL OR c.cluster_id = CAST(:id AS uuid))
 GROUP BY c.cluster_id
@@ -107,6 +114,7 @@ async def _clusters(
                 url_fingerprints={bytes(f) for f in row.url_fps},
                 title_keys={k for k in map(title_key, row.titles) if k is not None},
                 sources=set(row.sources),
+                companies=set(row.companies),
             )
         )
     return out
@@ -236,8 +244,9 @@ class IngestPipeline:
         if self.index.get(row.cluster_id) is None:
             found = await _clusters(session, ev.received_at - 2 * WINDOW, row.cluster_id)
             self.index.load(found)
-            if self.index.get(row.cluster_id) is None:
-                return None
+        cluster = self.index.get(row.cluster_id)
+        if cluster is None or not cluster.accepts(ev.source):
+            return None
         return ClusterDecision(Decision.DUPLICATE, row.cluster_id)
 
     async def _insert_event(
