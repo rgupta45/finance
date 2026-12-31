@@ -93,12 +93,69 @@ systemctl list-timers 'finance-*'
 
 App logs are JSON with secrets redacted. Caddy logs drop query strings and mask client IPs.
 
+## Browse the database from your Mac (DBeaver)
+
+A read-only account, `app_ro`, lets a SQL client look at everything shared (news, filings,
+stories, companies, source health, settings) and change nothing (D-146). Per-user rows
+(watch lists, spending) stay hidden from it by row-level security.
+
+**Once:** create its password on your Mac, then redeploy so the server picks it up.
+
+```bash
+deploy/scripts/put-secret.sh --generate app_ro_password
+```
+
+To read the password back when DBeaver asks for it (it is printed in your own Terminal
+only):
+
+```bash
+aws ssm get-parameter --name /finance/prod/app_ro_password --with-decryption \
+  --query Parameter.Value --output text --profile finance-owner --region us-east-2
+```
+
+**Each time:** open the tunnel and leave that Terminal window open while you browse
+(Ctrl-C closes it).
+
+```bash
+deploy/scripts/db-tunnel.sh
+```
+
+**DBeaver:** New Database Connection, PostgreSQL. Host `localhost`, port `15432`, database
+`finance`, username `app_ro`, password as above. Tick "Save password" if you like (DBeaver
+keeps it on your Mac). Connection settings, General: tick "Read-only connection" too.
+
+Starter queries:
+
+```sql
+-- Source health right now
+SELECT source, status, last_item_at, items_1h, errors_1h FROM events.source_health ORDER BY 1;
+
+-- Latest news for one stock
+SELECT e.received_at, e.source, e.title, e.url
+FROM events.event e
+JOIN events.event_company ec ON ec.event_id = e.event_id AND ec.status = 'linked'
+JOIN ref.listing l ON l.company_id = ec.company_id AND l.valid_to IS NULL
+WHERE l.ticker = 'NVDA'
+ORDER BY e.received_at DESC LIMIT 50;
+
+-- Stories carried by more than one source, and who had them first
+SELECT first_source, sources, source_count, first_received_at
+FROM events.event_cluster WHERE source_count > 1 ORDER BY first_received_at DESC LIMIT 50;
+
+-- Items per source per day
+SELECT received_at::date AS day, source, count(*) FROM events.event GROUP BY 1, 2 ORDER BY 1 DESC, 2;
+```
+
+To lock the account again, delete the parameter (`aws ssm delete-parameter --name
+/finance/prod/app_ro_password ...`) and redeploy: with no password, `app_ro` can't log in.
+
 ## Rotate a secret
 
 1. On your Mac, put the new value with the put-secret script (hidden input). Claude never
    sees it.
 2. On the server, reload the secrets file: `deploy/scripts/fetch-secrets.sh`.
-3. **Database passwords** (`app_migrate_password`, `app_rw_password`): change the roles in
+3. **`app_ro_password`** needs nothing more: the next deploy sets it (step 4).
+   **Other database passwords** (`app_migrate_password`, `app_rw_password`): change the roles in
    Postgres **before** restarting the app, or the app can't log in.
    ```bash
    $C up -d postgres          # recreate it so it sees the new values (data is kept)

@@ -64,7 +64,8 @@ docker exec "$name" createdb -U postgres -T template0 finance
 # Policies and grants name the app roles (e.g. "... TO app_rw"), and --no-acl doesn't
 # skip policies, so the roles must exist. NOLOGIN: nobody can connect as them here.
 docker exec "$name" psql -X -q -U postgres -d finance -v ON_ERROR_STOP=1 \
-	-c 'CREATE ROLE app_migrate NOLOGIN' -c 'CREATE ROLE app_rw NOLOGIN'
+	-c 'CREATE ROLE app_migrate NOLOGIN' -c 'CREATE ROLE app_rw NOLOGIN' \
+	-c 'CREATE ROLE app_ro NOLOGIN'
 restic_ dump latest /backup/finance.dump |
 	docker exec -i "$name" pg_restore -U postgres -d finance --no-owner --no-acl --exit-on-error
 restic_ dump latest /backup/row_counts.tsv >"$work/expected.tsv"

@@ -95,6 +95,16 @@ up_commit() {
 	health_ok
 }
 
+# The owner's read-only database role (D-146): create it if missing, set its password
+# from Parameter Store (or lock it if there is none), refresh its grants. Values never
+# reach the log; failure is a warning, not a reason to roll back a healthy deploy.
+readonly_role() {
+	{
+		[[ -z "${APP_RO_PASSWORD:-}" ]] || printf "SET finance.ro_password TO '%s';\n" "$APP_RO_PASSWORD"
+		cat "$FINANCE_ROOT/deploy/postgres/03-readonly.sql"
+	} | dc exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U finance -d finance >/dev/null
+}
+
 prune_images() {
 	# Keep the live image and the previous one (rollback needs it); remove older ones so
 	# deploys don't slowly fill the disk.
@@ -123,6 +133,7 @@ if up_commit "$full"; then
 	echo "$FINANCE_IMAGE" >"$FINANCE_STATE_DIR/deployed_image"
 	log "deployed $full"
 	prune_images "$FINANCE_IMAGE" "${previous:-none}"
+	readonly_role || log "WARNING: could not update the read-only database role (D-146)"
 	tls_ok || log "WARNING: /health has no valid certificate yet (DNS or Let's Encrypt pending?)"
 	exit 0
 fi

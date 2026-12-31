@@ -60,12 +60,15 @@ def _prod_config(tmp_path: Path) -> dict[str, Any]:
 
 
 @needs_docker
-def test_only_caddy_publishes_ports(tmp_path: Path) -> None:
+def test_only_caddy_faces_the_internet(tmp_path: Path) -> None:
     services = _prod_config(tmp_path)
     published = {
-        name: [p["published"] for p in svc.get("ports", [])] for name, svc in services.items()
+        name: [(p.get("host_ip", ""), p["published"]) for p in svc.get("ports", [])]
+        for name, svc in services.items()
     }
-    assert published.pop("caddy") == ["80", "443", "443"]
+    assert [port for _, port in published.pop("caddy")] == ["80", "443", "443"]
+    # The database is on the server's loopback only, for the owner's SSM tunnel (D-146).
+    assert published.pop("postgres") == [("127.0.0.1", "5432")]
     assert all(not ports for ports in published.values()), published
 
 

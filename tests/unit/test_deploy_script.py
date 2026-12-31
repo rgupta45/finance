@@ -56,6 +56,10 @@ if args[:1] == ["compose"]:
     rest = args[1:]
     while rest and rest[0] in ("-p", "--env-file", "-f"):
         rest = rest[2:]
+    if rest[:1] == ["exec"] and "psql" in rest:  # the read-only role (D-146)
+        with open(os.path.join(state, "psql_stdin"), "a") as f:
+            f.write(sys.stdin.read())
+        sys.exit(1 if os.environ.get("FAKE_PSQL_FAIL") else 0)
     if rest[:1] == ["exec"]:  # app_ok: healthy unless the image is the broken one
         sys.exit(1 if ":broken" in os.environ.get("FINANCE_IMAGE", "") else 0)
     if rest[:2] == ["config", "--services"]:
@@ -95,6 +99,8 @@ def env(tmp_path: Path) -> dict[str, str]:
     bin_.mkdir()
     for name in ("deploy.sh", "lib.sh"):
         shutil.copy(REPO / "deploy" / "scripts" / name, scripts / name)
+    (root / "deploy" / "postgres").mkdir()
+    shutil.copy(REPO / "deploy" / "postgres" / "03-readonly.sql", root / "deploy" / "postgres")
     envfile = tmp_path / "app.env"
     _exe(scripts / "fetch-secrets.sh", f"#!/bin/sh\necho \"DOMAIN='example.test'\" > {envfile}\n")
     _exe(scripts / "duckdns-update.sh", "#!/bin/sh\nexit 0\n")
@@ -247,3 +253,46 @@ def test_failed_deploy_rolls_back_and_cleans_up_the_failed_image(env: dict[str, 
     assert any(c.startswith(f"docker image rm {REGISTRY}/finance-api:broken") for c in log)
     assert not any(c.startswith(f"docker image rm {REGISTRY}/finance-api:{GOOD}") for c in log)
     assert (Path(env["FINANCE_STATE_DIR"]) / "deployed_sha").read_text().strip() == GOOD
+
+
+RO_PASSWORD = "ro-Secret-Value-123"  # noqa: S105 (a fake, for the test)
+
+
+def _with_ro_password(env: dict[str, str]) -> None:
+    script = Path(env["FINANCE_ROOT"]) / "deploy" / "scripts" / "fetch-secrets.sh"
+    lines = f"DOMAIN='example.test'\nAPP_RO_PASSWORD='{RO_PASSWORD}'\n"
+    _exe(script, f"#!/bin/sh\ncat > {env['FINANCE_ENV_FILE']} <<'X'\n{lines}X\n")
+
+
+def _psql_input(env: dict[str, str]) -> str:
+    path = Path(env["FAKE_STATE"]) / "psql_stdin"
+    return path.read_text() if path.exists() else ""
+
+
+def test_deploy_sets_up_the_read_only_role_with_its_password(env: dict[str, str]) -> None:
+    _with_ro_password(env)
+    result = run(env, NEW)
+    assert result.returncode == 0, result.stderr
+    sent = _psql_input(env)
+    assert sent.startswith(f"SET finance.ro_password TO '{RO_PASSWORD}';\n")
+    assert "CREATE ROLE app_ro" in sent
+    psql = [c for c in calls(env) if "psql" in c]
+    assert psql and " exec -T postgres psql " in psql[0] and "-U finance" in psql[0]
+    # The password goes on stdin only: never in a command line or the log.
+    assert not any(RO_PASSWORD in c for c in calls(env))
+    assert RO_PASSWORD not in result.stdout + result.stderr
+
+
+def test_without_a_password_the_role_is_set_up_locked(env: dict[str, str]) -> None:
+    result = run(env, NEW)
+    assert result.returncode == 0, result.stderr
+    sent = _psql_input(env)
+    assert sent.startswith("-- The read-only role") and "ALTER ROLE app_ro NOLOGIN" in sent
+
+
+def test_a_failing_read_only_step_warns_but_keeps_the_deploy(env: dict[str, str]) -> None:
+    result = run(env, NEW, FAKE_PSQL_FAIL="1")
+    assert result.returncode == 0, result.stderr
+    assert "could not update the read-only database role" in result.stderr
+    assert "rolling back" not in result.stderr
+    assert (Path(env["FINANCE_STATE_DIR"]) / "deployed_sha").read_text().strip() == NEW

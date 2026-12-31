@@ -18,7 +18,9 @@ x-logging: &logging
 
 services:
   postgres:
-    ports: !reset []
+    # Published on the server's own loopback only, as in compose.yml (D-146): the owner
+    # reaches it through an SSM port-forwarding tunnel (deploy/scripts/db-tunnel.sh). The
+    # security group opens no port for it, and Docker binds nothing but 127.0.0.1.
     # Keep the image's own AGE preload (its CMD) when adding tuning flags: without it,
     # app_rw (not a superuser) can't load AGE and graph queries fail.
     command: ["postgres", "-c", "shared_preload_libraries=age",

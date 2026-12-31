@@ -18,7 +18,7 @@ PREFIX="/finance/prod"
 
 # Names the server reads. Keep in step with deploy/scripts/fetch-secrets.sh.
 ALLOWED=(
-  postgres_password app_migrate_password app_rw_password master_kek blind_index_key
+  postgres_password app_migrate_password app_rw_password app_ro_password master_kek blind_index_key
   anthropic_api_key alpaca_key alpaca_secret finnhub_key fred_key x_bearer
   bluesky_app_password restic_password r2_access_key_id r2_secret_access_key
   r2_bucket_url healthchecks_backup_url healthchecks_heartbeat_url healthchecks_restore_url
@@ -27,7 +27,7 @@ ALLOWED=(
 # Values this script can generate, and how.
 generate() {
   case "$1" in
-    postgres_password | app_migrate_password | app_rw_password)
+    postgres_password | app_migrate_password | app_rw_password | app_ro_password)
       python3 -c 'import secrets; print(secrets.token_urlsafe(24), end="")' ;;
     restic_password)
       python3 -c 'import secrets; print(secrets.token_urlsafe(32), end="")' ;;

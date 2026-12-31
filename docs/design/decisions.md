@@ -1383,3 +1383,14 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **Lag alarm per source:** `HeartbeatRule.lag_alarm` (default on). Off for `finnhub_news`; silence and error-rate alarms are unchanged for it.
 - **Not changed:** stored events and stories are add-only, so the 69-filing story from before this fix stays as it was. The Business Wire feed we read (the home feed, about 5 items) went quiet because Business Wire posted nothing to it; a fuller feed is a separate follow-up.
 - **Two-way door:** the headline length, the trigram floor and the cap are constants or a setting; the distinct-item list is one set.
+
+### D-146: A read-only database account for the owner's SQL client, reached through an SSM tunnel
+- **Date:** 2026-12-31 · **Status:** Accepted · **Component:** C0 (with C2)
+- **Context:** the owner wants to browse the stored data with a desktop SQL client (DBeaver Community, Apache-2.0). The database had no port outside the server, and its only accounts (`finance`, `app_migrate`, `app_rw`) can change data.
+- **Decision:**
+  - **Role `app_ro`:** `SELECT` on every table `app_migrate` owns (and on `public`), now and later (default privileges). It has no `BYPASSRLS`, so per-user rows (watch lists, spending) stay hidden: it sees what is shared. `default_transaction_read_only = on`, no temp tables, a 60-second statement timeout, a 10-minute idle-in-transaction timeout, and at most 3 connections.
+  - **Its password is the owner's:** `app_ro_password` in Parameter Store, made with `put-secret.sh --generate` (D-071; Claude never sees it). It is optional: without it, `app_ro` exists but can't log in. Deleting it and redeploying locks the account again.
+  - **Kept in step by every deploy:** `deploy.sh` sends `deploy/postgres/03-readonly.sql` to Postgres as the superuser after a healthy deploy, with the password as a session setting on stdin (never in a command line or a log). It creates the role if missing, sets or locks its login, and refreshes grants. A failure is a warning, not a rollback. The same file runs once when a new data volume is created.
+  - **Access path:** Postgres is published on the server's loopback only (`127.0.0.1:5432`, as in development). The security group opens nothing new. The owner runs `deploy/scripts/db-tunnel.sh` on the Mac, an SSM port-forwarding session with their own AWS login, then connects to `localhost:15432`.
+- **Not chosen:** a public port with an IP allowlist (the owner's IP changes, and it puts the database on the internet); SSH (D-136: no SSH); handing out the superuser or `app_rw` (one wrong query could change or delete data).
+- **Two-way door:** stopping the tunnel or removing the password closes access; removing the `ports` line makes the database unpublished again.
