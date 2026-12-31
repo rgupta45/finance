@@ -41,7 +41,7 @@ async def ro(admin_db: AsyncEngine) -> AsyncIterator[AsyncEngine]:
 
 async def test_app_ro_reads_shared_tables(ro: AsyncEngine) -> None:
     async with ro.connect() as conn:
-        for table in ("events.event", "events.source_health", "ref.company", "ops.setting"):
+        for table in ("events.event", "events.source_health", "ref.company", "market.price_daily"):
             await conn.execute(text(f"SELECT count(*) FROM {table}"))
 
 
@@ -60,10 +60,38 @@ async def test_app_ro_can_never_write(ro: AsyncEngine) -> None:
     assert mode == "on"
 
 
-async def test_app_ro_sees_no_per_user_rows(ro: AsyncEngine, rw: AsyncEngine) -> None:
-    await create_user(rw)  # at least one user with rows behind row-level security
-    async with ro.connect() as conn:
-        assert (await conn.execute(text("SELECT count(*) FROM auth.app_user"))).scalar_one() == 0
+async def test_app_ro_cannot_impersonate_a_user(ro: AsyncEngine, rw: AsyncEngine) -> None:
+    # Row-level security trusts app.user_id, which any role may set: so app_ro must have no
+    # privilege at all on per-user tables (review of D-146).
+    uid = await create_user(rw)
+    for table in ("portfolio.watchlist", "auth.app_user", "crypto.user_key", "ops.setting"):
+        async with ro.connect() as conn:
+            await conn.execute(text(f"SET app.user_id = '{uid}'"))
+            with pytest.raises(DBAPIError, match="permission denied"):
+                await conn.execute(text(f"SELECT * FROM {table}"))
+
+
+async def test_app_ro_holds_nothing_outside_the_shared_tables(
+    ro: AsyncEngine, admin_db: AsyncEngine
+) -> None:
+    async with admin_db.connect() as conn:
+        leaks = (
+            (
+                await conn.execute(
+                    text(
+                        "SELECT c.oid::regclass::text FROM pg_class c "
+                        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE c.relkind IN ('r', 'p', 'v', 'm') "
+                        "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                        "AND has_table_privilege('app_ro', c.oid, 'SELECT') "
+                        "AND (c.relrowsecurity OR n.nspname NOT IN ('events', 'ref', 'market'))"
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert leaks == []
 
 
 async def test_without_a_password_app_ro_cannot_log_in(admin_db: AsyncEngine) -> None:
@@ -78,7 +106,7 @@ async def test_without_a_password_app_ro_cannot_log_in(admin_db: AsyncEngine) ->
 async def test_tables_created_later_are_readable_too(
     ro: AsyncEngine, migrator: AsyncEngine
 ) -> None:
-    name = f"ops.ro_probe_{secrets.token_hex(4)}"
+    name = f"events.ro_probe_{secrets.token_hex(4)}"
     async with migrator.begin() as conn:
         await conn.execute(text(f"CREATE TABLE {name} (x int)"))
     try:

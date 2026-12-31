@@ -95,9 +95,10 @@ App logs are JSON with secrets redacted. Caddy logs drop query strings and mask 
 
 ## Browse the database from your Mac (DBeaver)
 
-A read-only account, `app_ro`, lets a SQL client look at everything shared (news, filings,
-stories, companies, source health, settings) and change nothing (D-146). Per-user rows
-(watch lists, spending) stay hidden from it by row-level security.
+A read-only account, `app_ro`, lets a SQL client look at the shared data and change
+nothing (D-146): news, filings and stories (`events`), companies and tickers (`ref`), and
+prices and the earnings calendar (`market`). It can't see anything per-user (users, watch
+lists, spending, keys) or the job queue; use the app or the CLI for those.
 
 **Once:** create its password on your Mac, then redeploy so the server picks it up.
 

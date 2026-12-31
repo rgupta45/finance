@@ -80,7 +80,9 @@ def stack() -> Iterator[Stack]:
     env_file.write_text("".join(f"{k}='{v}'\n" for k, v in secrets.items()))
     # Test-only: publish Postgres on a free localhost port so Alembic can run from here.
     (work / "ports.yml").write_text(
-        f'services:\n  postgres:\n    ports: ["127.0.0.1:{port}:5432"]\n'
+        # !override: compose adds port lists across files, and compose.yml (and prod since
+        # D-146) already asks for 5432, which the dev stack or CI's service holds.
+        f'services:\n  postgres:\n    ports: !override ["127.0.0.1:{port}:5432"]\n'
     )
     project = f"finance-restoretest-{uuid.uuid4().hex[:6]}"
     env = {k: v for k, v in os.environ.items() if k != "FINANCE_IMAGE"}

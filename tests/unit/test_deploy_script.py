@@ -274,7 +274,8 @@ def test_deploy_sets_up_the_read_only_role_with_its_password(env: dict[str, str]
     result = run(env, NEW)
     assert result.returncode == 0, result.stderr
     sent = _psql_input(env)
-    assert sent.startswith(f"SET finance.ro_password TO '{RO_PASSWORD}';\n")
+    assert f"\nSET finance.ro_password TO '{RO_PASSWORD}';\n" in sent
+    assert sent.startswith("\\set VERBOSITY terse\n")  # errors never echo the password
     assert "CREATE ROLE app_ro" in sent
     psql = [c for c in calls(env) if "psql" in c]
     assert psql and " exec -T postgres psql " in psql[0] and "-U finance" in psql[0]
@@ -287,7 +288,7 @@ def test_without_a_password_the_role_is_set_up_locked(env: dict[str, str]) -> No
     result = run(env, NEW)
     assert result.returncode == 0, result.stderr
     sent = _psql_input(env)
-    assert sent.startswith("-- The read-only role") and "ALTER ROLE app_ro NOLOGIN" in sent
+    assert "\nSET finance.ro_password" not in sent and "ALTER ROLE app_ro NOLOGIN" in sent
 
 
 def test_a_failing_read_only_step_warns_but_keeps_the_deploy(env: dict[str, str]) -> None:

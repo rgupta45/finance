@@ -100,9 +100,13 @@ up_commit() {
 # reach the log; failure is a warning, not a reason to roll back a healthy deploy.
 readonly_role() {
 	{
+		# An error must not echo the password: terse messages, no statement in the server
+		# log, and psql's own output goes nowhere.
+		printf '%s\n' '\set VERBOSITY terse' "SET log_min_error_statement = 'panic';" \
+			"SET log_error_verbosity = 'terse';"
 		[[ -z "${APP_RO_PASSWORD:-}" ]] || printf "SET finance.ro_password TO '%s';\n" "$APP_RO_PASSWORD"
 		cat "$FINANCE_ROOT/deploy/postgres/03-readonly.sql"
-	} | dc exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U finance -d finance >/dev/null
+	} | dc exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U finance -d finance >/dev/null 2>&1
 }
 
 prune_images() {
