@@ -88,19 +88,38 @@ def test_errors_degrade_only_with_enough_attempts() -> None:
 
 def test_lag_baseline_and_degraded_on_slow() -> None:
     st = _state(last_item_at=OPEN)
-    st = h.on_items(st, OPEN + timedelta(minutes=1), 3, [1000, 2000, 3000])
-    assert st.p50_lag_ms == 2000
-    st = h.on_items(st, OPEN + timedelta(minutes=2), 1, [4000])
-    assert st.p50_lag_ms == 2500  # count-weighted
-    # The window closes: its median becomes the baseline.
-    st = h.on_items(st, OPEN + timedelta(minutes=61), 1, [7000])
-    assert (st.lag_baseline_ms, st.p50_lag_ms, st.items_1h) == (2500, 7000, 1)
-    assert h.judge(st, RULE, OPEN + timedelta(minutes=61))[0] == "ok"  # 7000 < 3 x 2500
-    st = h.on_items(st, OPEN + timedelta(minutes=62), 1, [30000])
+    st = h.on_items(st, OPEN + timedelta(minutes=1), 3, [100_000, 200_000, 300_000])
+    assert st.p50_lag_ms == 200_000
+    st = h.on_items(st, OPEN + timedelta(minutes=2), 8, [400_000] * 8)
+    assert st.p50_lag_ms == round((200_000 * 3 + 400_000 * 8) / 11)  # count-weighted
+    # The window closes with 11 samples: its median becomes the baseline.
+    st = h.on_items(st, OPEN + timedelta(minutes=61), 1, [700_000])
+    assert (st.lag_baseline_ms, st.p50_lag_ms, st.items_1h) == (345_455, 700_000, 1)
+    assert h.judge(st, RULE, OPEN + timedelta(minutes=61))[0] == "ok"  # < 3 x baseline
+    st = h.on_items(st, OPEN + timedelta(minutes=62), 1, [3_000_000])
     assert h.judge(st, RULE, OPEN + timedelta(minutes=62))[0] == "degraded"
     # A source whose lag is the provider's own delay never goes degraded on lag (D-145).
     no_lag_alarm = RULE.model_copy(update={"lag_alarm": False})
     assert h.judge(st, no_lag_alarm, OPEN + timedelta(minutes=62))[0] == "ok"
+
+
+def test_the_first_baseline_needs_enough_samples() -> None:
+    # D-148 review: one late item in the first window after a reset must not set it.
+    st = _state(last_item_at=OPEN)
+    st = h.on_items(st, OPEN + timedelta(minutes=1), 1, [3_600_000])
+    st = h.on_items(st, OPEN + timedelta(minutes=61), 1, [])
+    assert st.lag_baseline_ms is None
+
+
+def test_a_baseline_counts_as_at_least_a_minute() -> None:
+    # A 0 ms baseline would disable the alarm and never rise; seconds mustn't alarm.
+    st = _state(last_item_at=OPEN, lag_baseline_ms=0)
+    st = h.on_items(st, OPEN + timedelta(minutes=1), 1, [150_000])
+    assert h.judge(st, RULE, OPEN + timedelta(minutes=1))[0] == "ok"  # 2.5 min < 3 min
+    st = h.on_items(st, OPEN + timedelta(minutes=2), 1, [600_000])
+    assert h.judge(st, RULE, OPEN + timedelta(minutes=2))[0] == "degraded"
+    st = h.on_items(st, OPEN + timedelta(minutes=61), 1, [])
+    assert st.lag_baseline_ms == round(0.2 * 180_000)  # rises from 0
 
 
 def test_one_bad_window_moves_the_baseline_at_most_to_the_alarm_level() -> None:

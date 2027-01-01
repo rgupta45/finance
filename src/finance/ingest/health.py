@@ -5,8 +5,12 @@ items (`record_items`) and every failure (`record_error`); a periodic job (`eval
 moves each source between ok, degraded and silent and reports the changes.
 
   - Counters cover a tumbling one-hour window. When a window closes, its median lag feeds
-    a slow-moving baseline (EWMA), so "slow" means slow for that source. A window counts
-    for at most 3x the baseline, so one bad hour can't blind the alarm (D-148).
+    a slow-moving baseline (EWMA), so "slow" means slow for that source (D-148):
+      - the first baseline comes from a window with at least 10 lag samples;
+      - after that a window counts for at most 3x the baseline, so one bad hour can't
+        blind the alarm;
+      - a baseline below 1 minute counts as 1 minute (for the cap and the alarm), so a
+        near-instant source doesn't alarm on seconds and a 0 ms baseline can still rise.
   - silent: inside the rule's active window, no item for longer than `max_silence_s`.
     Silence is counted from the later of the last item and the window's opening (or the
     process start, for a source that has never produced anything), so a feed isn't
@@ -43,6 +47,8 @@ BASELINE_ALPHA = 0.2
 ERROR_RATE_MAX = 0.2
 ERROR_MIN_ATTEMPTS = 5
 LAG_FACTOR = 3.0
+MIN_BASELINE_SAMPLES = 10  # lag samples a window needs to set the first baseline
+MIN_BASELINE_MS = 60_000  # a baseline counts as at least this much
 ERROR_TEXT_MAX = 500
 _ALWAYS = datetime.min.replace(tzinfo=UTC)
 
@@ -99,12 +105,13 @@ def _roll(state: HealthState, now: datetime) -> HealthState:
     baseline = state.lag_baseline_ms
     if state.p50_lag_ms is not None:
         if baseline is None:
-            baseline = state.p50_lag_ms
+            if state.lag_samples_1h >= MIN_BASELINE_SAMPLES:
+                baseline = state.p50_lag_ms
         else:
             # One window counts for at most the alarm level (D-148): a single bad hour once
             # raised a baseline from minutes to hours, blinding the alarm for days. A lasting
             # slowdown still lifts it, by up to 40% an hour.
-            sample = min(state.p50_lag_ms, LAG_FACTOR * baseline)
+            sample = min(state.p50_lag_ms, LAG_FACTOR * max(baseline, MIN_BASELINE_MS))
             baseline = round(BASELINE_ALPHA * sample + (1 - BASELINE_ALPHA) * baseline)
     return replace(
         state,
@@ -207,8 +214,8 @@ def judge(
     if (
         rule.lag_alarm
         and state.p50_lag_ms is not None
-        and state.lag_baseline_ms
-        and state.p50_lag_ms > LAG_FACTOR * state.lag_baseline_ms
+        and state.lag_baseline_ms is not None
+        and state.p50_lag_ms > LAG_FACTOR * max(state.lag_baseline_ms, MIN_BASELINE_MS)
     ):
         return "degraded", f"median lag {state.p50_lag_ms}ms vs usual {state.lag_baseline_ms}ms"
     return "ok", ""
