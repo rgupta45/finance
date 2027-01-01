@@ -1418,4 +1418,9 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **A trigram match is always `review`, whatever its score and the threshold.** Links come from stated tickers and CIKs, tickers written in the text, and exact names. Migration 0005 moves the trigram matches stored as `linked` to `review`, and gives each story the company its first item is now linked to (or none).
   - **A story's company is read from current links when the index loads**, not from `event_cluster.company_id` (which keeps what ingest chose at the time), so a match moved to review stops deciding which copies merge. At start, each process also moves any trigram link still `linked` among the last day's events to review: during a deploy the previous version keeps ingesting for a few seconds after the migration (review finding).
   - **Source lag is measured only on items stored in that batch.** Redelivered copies still count as items (the source is alive), but not toward lag.
+  - **Lag baselines are harder to knock off course:** a single window of re-reads had lifted PR Newswire's baseline from about 3 minutes to 1.5 hours, which would have hidden real slowdowns for days.
+    - After the first, a window moves the baseline at most as far as the alarm level (3× the baseline, so up to 40% an hour).
+    - The first baseline needs a window with at least 10 lag samples; until then there is no lag alarm.
+    - A baseline below 1 minute counts as 1 minute, for the cap and the alarm.
+    - Migration 0006 clears the inflated baselines and restarts the current window; each source relearns from its next clean window.
 - **Two-way door:** the trigram rule is one condition in the matcher; a confirmed trigram match can still be linked by the owner (`user`) later.
