@@ -1408,3 +1408,13 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
 - **Not chosen:** loading the whole fund file nightly (about 28,700 OpenFIGI lookups for mostly untradable mutual funds, and thousands of fund names added to news matching, raising false matches).
 - **Later:** scoring an ETF from its holdings (SEC N-PORT, D-058) builds on the `sec_series` identifier.
 - **Two-way door:** funds are ordinary company rows; the accepted OpenFIGI types and the default exchange are constants.
+
+### D-148: Fuzzy (trigram) company matches never link; source lag counts only newly stored items
+- **Date:** 2027-01-01 · **Status:** Accepted · **Component:** C1 (amends D-027, D-140)
+- **Context:** the 1a.1e soak re-check after D-145 found two problems.
+  - **Every trigram match that linked was wrong** (15 of 15 since D-145, for example "Regal… Popcorn Day" → Star Holdings, "Flex Water Bottle Bag" → Flex Ltd, "Car-Mart… delisting from Nasdaq" → Nasdaq Inc). A one-word company name gets 0.8 on the exact-alias step, so it goes to review (D-141); but the same word scores similarity 1.0 on the trigram step, × 0.9 = 0.90, above the 0.85 link threshold. One wrong link also kept a same-headline story apart (D-145 keeps stories about different companies separate).
+  - **The press feeds went `degraded` after every deploy.** After a restart a feed is read again from the top; the copies already stored (hours old) counted toward the source's median lag, which jumped from minutes to many hours, past 3× the usual.
+- **Decision:**
+  - **A trigram match is always `review`, whatever its score and the threshold.** Links come from stated tickers and CIKs, tickers written in the text, and exact names. Migration 0005 moves the trigram matches stored as `linked` to `review`.
+  - **Source lag is measured only on items stored in that batch.** Redelivered copies still count as items (the source is alive), but not toward lag.
+- **Two-way door:** the trigram rule is one condition in the matcher; a confirmed trigram match can still be linked by the owner (`user`) later.

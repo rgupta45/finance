@@ -4,9 +4,12 @@ Order, stopping at the first step that links something:
   1. identifiers the payload states (tickers 1.0, CIKs 1.0), then tickers written in the
      text as "(NASDAQ: X)" or "$X" (0.9);
   2. exact alias: a phrase of the headline (or the start of the body) equals a known name;
-  3. trigram: a phrase is close to a known name (similarity scaled down, so it rarely links
-     on its own). Only the 3 closest companies are kept, at similarity 0.75 or more: in
-     the 1a.1e soak, 0.6 and no cap gave about 20 review rows per item (D-145).
+  3. trigram: a phrase is close to a known name. Only the 3 closest companies are kept, at
+     similarity 0.75 or more: in the 1a.1e soak, 0.6 and no cap gave about 20 review rows
+     per item (D-145). **A trigram match is always `review`, never `linked`** (D-148): in
+     the soak every trigram link was wrong, mostly one common word ("star", "flex",
+     "post") scoring 1.0 against a one-word name that the exact-alias step had rightly
+     kept below the threshold.
 A match at or above `ingest.match_link_threshold` is `linked`; below it, `review`, for
 the owner to confirm. When a name or ticker belongs to several companies, each gets a low
 confidence, so it goes to review: a wrong link is worse than a missed one.
@@ -146,7 +149,12 @@ class CompanyMatcher:
 
     def _result(self, found: dict[UUID, tuple[float, Method]]) -> list[CompanyMatch]:
         matches = [
-            CompanyMatch(cid, round(c, 2), m, "linked" if c >= self._threshold else "review")
+            CompanyMatch(
+                cid,
+                round(c, 2),
+                m,
+                "linked" if c >= self._threshold and m is not Method.TRIGRAM else "review",
+            )
             for cid, (c, m) in found.items()
         ]
         return sorted(matches, key=lambda x: (-x.confidence, str(x.company_id)))

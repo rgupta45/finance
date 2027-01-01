@@ -154,10 +154,12 @@ class IngestPipeline:
                 log.exception("ingest failed for %s item %s", ev.source, ev.source_item_id)
                 await self._report(health.record_error, source, f"{type(exc).__name__}: {exc}")
         if done:
+            # Lag only for items stored now: after a restart a feed is read again from the
+            # top, and the copies we already hold (hours old) would fake a slow source (D-148).
             lags = [
                 int((ev.received_at - ev.published_at).total_seconds() * 1000)
-                for ev in done
-                if ev.published_at is not None and ev.received_at >= ev.published_at
+                for ev, r in zip(done, results, strict=True)
+                if r.stored and ev.published_at is not None and ev.received_at >= ev.published_at
             ]
             await self._report(health.record_items, source, len(done), lags)
         return results
