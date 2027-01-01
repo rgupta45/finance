@@ -18,8 +18,9 @@ from finance.core.config import get_config
 from finance.core.crypto import CryptoService, KeyMaterial, field_aad
 from finance.core.db import UserScope, scoped_session, shared_session
 from finance.ingest import company_master as cm
+from finance.ingest import funds
 from finance.ingest.adapters.openfigi import FigiQuery, FigiResult
-from finance.ingest.adapters.sec_tickers import SecListing
+from finance.ingest.adapters.sec_tickers import SecFund, SecListing
 from finance.ingest.base import EventKind, NormalizedEvent
 from finance.ingest.matching import CompanyMatcher, Method, SqlCompanyRepository
 
@@ -222,3 +223,108 @@ async def test_closed_watched_listings_are_flagged_and_removable(rw: AsyncEngine
     # Removing works on the closed listing, by ticker.
     assert await watch.remove(a, [t.lower()], engine=rw) == 1
     assert await watch.listing(a, engine=rw) == []
+
+
+# ---- ETFs (D-147) -----------------------------------------------------------------------
+
+
+def _fund(ticker: str) -> funds.FundInfo:
+    n = secrets.randbelow(10**9)
+    name = f"ZORBLAX {_letters(5)} URANIUM ETF"
+    figi = FigiResult(f"F{n}", f"BBGC{n}", f"BBGS{n}", name, "ETP")
+    return funds.FundInfo(SecFund("0000036405", f"S{n:09d}", f"C{n:09d}", ticker), name, figi)
+
+
+async def _schemes(rw: AsyncEngine, listing: UUID) -> dict[str, str]:
+    async with shared_session(rw) as s:
+        rows = await s.execute(
+            text(
+                "SELECT i.scheme, i.value FROM ref.identifier i JOIN ref.listing l "
+                "USING (company_id) WHERE l.listing_id = :l"
+            ),
+            {"l": listing},
+        )
+        return {r.scheme: r.value for r in rows}
+
+
+async def test_a_fund_is_added_once_and_identified_by_its_series(rw: AsyncEngine) -> None:
+    mic, info = _mic(), _fund(_letters(5))
+    async with shared_session(rw) as s:
+        listing, created = await funds.apply_fund(s, info, mic, D1)
+    assert created
+    async with shared_session(rw) as s:
+        again, created = await funds.apply_fund(s, info, mic, D2)
+    assert (again, created) == (listing, False)
+    assert await _schemes(rw, listing) == {
+        "sec_series": info.fund.series_id,
+        "sec_class": info.fund.class_id,
+        "figi_composite": info.figi.composite_figi,
+        "figi_share_class": info.figi.share_class_figi,
+    }  # no CIK: the trust's CIK is shared by many funds
+    now = datetime.now(UTC)
+
+    def ev(title: str, tickers: list[str] | None = None) -> NormalizedEvent:
+        return NormalizedEvent(
+            source="t", source_item_id=uuid4().hex, kind=EventKind.NEWS, published_at=now,
+            received_at=now, title=title, body="", tickers=tickers or [], raw={},
+        )  # fmt: skip
+
+    async with shared_session(rw) as s:
+        matcher = CompanyMatcher(SqlCompanyRepository(s))
+        by_name = await matcher.match(ev(f"Record flows into the {info.name.title()}"))
+        by_ticker = await matcher.match(ev("ETF flows", [info.fund.ticker]))
+    assert [(m.method, m.status) for m in by_name] == [(Method.ALIAS, "linked")]
+    assert [(m.company_id, m.method) for m in by_ticker] == [(by_name[0].company_id, Method.TICKER)]
+
+
+async def test_the_sec_refresh_leaves_fund_listings_alone(rw: AsyncEngine) -> None:
+    mic, t_fund, t_co = _mic(), _letters(5), _letters(5)
+    info = _fund(t_fund)
+    async with shared_session(rw) as s:
+        listing, _ = await funds.apply_fund(s, info, mic, D1)
+    # The SEC file lists another company on the same exchange, and the fund's ticker too.
+    sec = [
+        SecListing(_cik(), f"Quintor {_letters(5)} Corp", t_co, mic),
+        SecListing(_cik(), f"Other {_letters(5)} Inc", t_fund, mic),
+    ]
+    counts = await _sync(rw, sec, mic, D2)
+    assert (counts["opened"], counts["closed"], counts["skipped_taken"]) == (1, 0, 1)
+    rows = await _listings(rw, mic)
+    assert (info.name, t_fund, D1, None) in rows  # still open, still the fund's
+    assert [r for r in rows if r[1] == t_fund] == [(info.name, t_fund, D1, None)]
+    assert (await _schemes(rw, listing))["sec_series"] == info.fund.series_id
+
+
+async def test_a_pair_held_by_a_company_is_not_taken_by_a_fund(rw: AsyncEngine) -> None:
+    mic, t = _mic(), _letters(5)
+    await _sync(rw, [SecListing(_cik(), f"Held {_letters(5)} Inc", t, mic)], mic, D1)
+    with pytest.raises(funds.FundNotFound, match="already belongs to another company"):
+        async with shared_session(rw) as s:
+            await funds.apply_fund(s, _fund(t), mic, D1)
+
+
+async def test_watch_add_looks_up_unknown_tickers_as_etfs(rw: AsyncEngine) -> None:
+    user, _ = await _two_users(rw)
+    mic, t_fund, t_co = _mic(), _letters(5), _letters(5)
+    await _sync(rw, [SecListing(_cik(), f"Known {_letters(5)} Inc", t_co, mic)], mic, D1)
+    info = _fund(t_fund)
+    asked: list[str] = []
+
+    async def find(ticker: str) -> funds.FundInfo:
+        asked.append(ticker)
+        if ticker == t_fund:
+            return info
+        raise funds.FundNotFound(f"{ticker} is not in the SEC company or fund lists")
+
+    # One ticker that is neither a company nor an ETF: nothing is added.
+    with pytest.raises(watch.WatchError, match="not in the SEC"):
+        await watch.add_funds([t_fund.lower(), "NOSUCHX"], mic, find, engine=rw)
+    assert [r for r in await _listings(rw, mic) if r[1] == t_fund] == []
+
+    asked.clear()
+    assert await watch.add_funds([t_fund, t_co], mic, find, engine=rw) == [t_fund]
+    assert asked == [t_fund]  # known tickers aren't looked up
+    assert await watch.add_funds([t_fund], mic, find, engine=rw) == []  # now known
+    assert await watch.add(user, [t_fund, t_co], mic, engine=rw) == 2
+    names = {w.ticker: w.company for w in await watch.listing(user, engine=rw)}
+    assert names[t_fund] == info.name

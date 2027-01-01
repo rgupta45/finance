@@ -43,6 +43,7 @@ class FigiResult:
     composite_figi: str | None
     share_class_figi: str | None
     name: str | None
+    security_type: str | None = None  # "Common Stock", "ETP", "Open-End Fund", ...
 
 
 class OpenFigiError(RuntimeError):
@@ -70,6 +71,7 @@ def pick(item: Any) -> FigiResult | None:
                 composite_figi=d.get("compositeFIGI") or None,
                 share_class_figi=d.get("shareClassFIGI") or None,
                 name=d.get("name") or None,
+                security_type=d.get("securityType") or None,
             )
     return None
 

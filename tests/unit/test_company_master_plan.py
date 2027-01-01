@@ -106,3 +106,13 @@ def test_plan_figi_adds_closes_and_holds_on_failures() -> None:
     plan = cm.plan_figi([(A, q1), (A, q2)], {q1: results[q1], q2: None}, held)
     assert plan.add == [(A, "figi_composite", "NEW")]
     assert plan.close == []
+
+
+def test_pairs_held_by_a_fund_are_not_opened() -> None:
+    # A fund (no CIK, D-147) holds ACME on XNAS; the SEC file now lists ACME there too.
+    plan = cm.plan_sync(
+        [SecListing("0000000001", "Acme Corp", "ACME", "XNAS")], {}, [], MICS, {("XNAS", "ACME")}
+    )
+    assert plan.open == []
+    assert plan.counts()["skipped_taken"] == 1
+    assert plan.new_companies  # the company itself is still recorded

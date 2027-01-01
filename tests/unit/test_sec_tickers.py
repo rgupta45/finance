@@ -97,3 +97,47 @@ async def test_http_errors_raise() -> None:
     t = httpx.MockTransport(lambda r: httpx.Response(403))
     with pytest.raises(httpx.HTTPStatusError):
         await sec.SecClient("ops@example.org", transport=t).tickers()
+
+
+FUNDS = {
+    "fields": ["cik", "seriesId", "classId", "symbol"],
+    "data": [
+        [36405, "S000002839", "C000092055", "VOO"],
+        [1137360, "S000018475", "C000051121", "NLR"],
+        [1, "S000000001", "C000000001", "ab-c"],  # share-class spelling
+        [36405, "S000002839", "C000000002", "VOO"],  # second row for a ticker: ignored
+        [2, "not-a-series", "C000000003", "BADS"],
+        [3, "S000000004", "", "NOCL"],
+        ["x", "S000000005", "C000000005", "BADC"],
+        [4, "S000000006", "C000000006", ""],
+        [5, "S000000007"],  # too short
+    ],
+}
+
+
+def test_parse_funds_keys_share_classes_by_ticker() -> None:
+    funds = sec.parse_funds(FUNDS)
+    assert sorted(funds) == ["AB.C", "NLR", "VOO"]
+    assert funds["VOO"] == sec.SecFund("0000036405", "S000002839", "C000092055", "VOO")
+    assert funds["AB.C"].series_id == "S000000001"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{}, {"fields": "x", "data": []}, {"fields": ["cik", "symbol"], "data": []}],
+)
+def test_parse_funds_rejects_a_changed_format(payload: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="SEC fund file"):
+        sec.parse_funds(payload)
+
+
+async def test_funds_reads_the_fund_file() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json=FUNDS)
+
+    client = sec.SecClient("ops@example.com", transport=httpx.MockTransport(handler))
+    assert "VOO" in await client.funds()
+    assert seen == [sec.FUNDS_URL]

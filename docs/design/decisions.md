@@ -1394,3 +1394,16 @@ Format: ID, date, status, component, decision, reason, alternatives considered.
   - **Access path:** Postgres is published on the server's loopback only (`127.0.0.1:5432`, as in development). The security group opens nothing new. The owner runs `deploy/scripts/db-tunnel.sh` on the Mac, an SSM port-forwarding session with their own AWS login, then connects to `localhost:15432`.
 - **Not chosen:** a public port with an IP allowlist (the owner's IP changes, and it puts the database on the internet); SSH (D-136: no SSH); handing out the superuser or `app_rw` (one wrong query could change or delete data).
 - **Two-way door:** stopping the tunnel or removing the password closes access; removing the `ports` line makes the database unpublished again.
+
+### D-147: ETFs join the watch list by lookup when watched, identified by their SEC series
+- **Date:** 2026-12-31 · **Status:** Accepted · **Component:** C1, C2 (amends D-141)
+- **Context:** the owner's watch list has four ETFs (NLR, NUKZ, URA, VOO) that the SEC company list doesn't have: it covers operating companies and about 50 Cboe ETFs. The SEC fund file (`company_tickers_mf.json`, about 28,700 share classes, mostly mutual funds) gives only a trust CIK, a series id, a class id and the ticker: no name, no exchange. The trust CIK is shared by many funds (Vanguard Index Funds holds VOO and dozens more), so it can't be a fund's identity.
+- **Decision:**
+  - **Looked up when watched, not loaded in bulk.** `watch add` checks each ticker the company master doesn't have against the SEC fund file, then asks OpenFIGI for its name and type. Only exchange-traded funds (OpenFIGI `ETP`) are accepted; mutual funds (`Open-End Fund`) and unknown tickers are refused with the reason, and nothing is added. All lookups happen before anything is written.
+  - **A fund is a `ref.company` row identified by `sec_series`** (plus `sec_class`, `figi_composite` and `figi_share_class`), with its OpenFIGI name, `openfigi` aliases from that name, and one listing for the ticker. The trust CIK is not stored, so trust filings (which cover many funds at once) aren't linked to one fund.
+  - **Exchange:** neither source gives it. New ETFs are filed under NYSE Arca (`ARCX`), where most US ETFs list; `watch add --exchange` overrides it. It is informational: matching, the news stream, bars and halts go by ticker.
+  - **The nightly SEC refresh manages only companies it knows by CIK.** It leaves fund listings alone, and it doesn't open a listing whose exchange and ticker a fund already holds (counted as `skipped_taken` and logged), since only one current listing may hold a pair.
+  - Everything downstream already works by ticker: the Alpaca news stream and poll, daily bars, matching, and the nightly OpenFIGI fill (which maps every watched listing).
+- **Not chosen:** loading the whole fund file nightly (about 28,700 OpenFIGI lookups for mostly untradable mutual funds, and thousands of fund names added to news matching, raising false matches).
+- **Later:** scoring an ETF from its holdings (SEC N-PORT, D-058) builds on the `sec_series` identifier.
+- **Two-way door:** funds are ordinary company rows; the accepted OpenFIGI types and the default exchange are constants.
