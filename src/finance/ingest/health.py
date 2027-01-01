@@ -5,7 +5,8 @@ items (`record_items`) and every failure (`record_error`); a periodic job (`eval
 moves each source between ok, degraded and silent and reports the changes.
 
   - Counters cover a tumbling one-hour window. When a window closes, its median lag feeds
-    a slow-moving baseline (EWMA), so "slow" means slow for that source.
+    a slow-moving baseline (EWMA), so "slow" means slow for that source. A window counts
+    for at most 3x the baseline, so one bad hour can't blind the alarm (D-148).
   - silent: inside the rule's active window, no item for longer than `max_silence_s`.
     Silence is counted from the later of the last item and the window's opening (or the
     process start, for a source that has never produced anything), so a feed isn't
@@ -97,11 +98,14 @@ def _roll(state: HealthState, now: datetime) -> HealthState:
         return state
     baseline = state.lag_baseline_ms
     if state.p50_lag_ms is not None:
-        baseline = (
-            state.p50_lag_ms
-            if baseline is None
-            else round(BASELINE_ALPHA * state.p50_lag_ms + (1 - BASELINE_ALPHA) * baseline)
-        )
+        if baseline is None:
+            baseline = state.p50_lag_ms
+        else:
+            # One window counts for at most the alarm level (D-148): a single bad hour once
+            # raised a baseline from minutes to hours, blinding the alarm for days. A lasting
+            # slowdown still lifts it, by up to 40% an hour.
+            sample = min(state.p50_lag_ms, LAG_FACTOR * baseline)
+            baseline = round(BASELINE_ALPHA * sample + (1 - BASELINE_ALPHA) * baseline)
     return replace(
         state,
         window_start=now,

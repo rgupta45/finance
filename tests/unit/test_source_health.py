@@ -103,6 +103,20 @@ def test_lag_baseline_and_degraded_on_slow() -> None:
     assert h.judge(st, no_lag_alarm, OPEN + timedelta(minutes=62))[0] == "ok"
 
 
+def test_one_bad_window_moves_the_baseline_at_most_to_the_alarm_level() -> None:
+    # 1a.1e soak (D-148): one window of hours-old re-reads lifted a 3-minute baseline to
+    # 1.5 hours. Now a window counts for at most 3x the baseline.
+    st = _state(last_item_at=OPEN, lag_baseline_ms=180_000)
+    st = h.on_items(st, OPEN + timedelta(minutes=1), 5, [30_000_000] * 5)
+    st = h.on_items(st, OPEN + timedelta(minutes=61), 1, [])
+    assert st.lag_baseline_ms == round(0.2 * 540_000 + 0.8 * 180_000)  # 252 000
+    # A lasting slowdown still lifts it, window by window.
+    for hour in range(2, 12):
+        now = OPEN + timedelta(minutes=60 * hour + 1)
+        st = h.on_items(st, now, 5, [1_000_000] * 5)
+    assert 800_000 < (st.lag_baseline_ms or 0) <= 1_000_000
+
+
 def test_finnhub_news_has_no_lag_alarm() -> None:
     from finance.ingest.sources import SOURCE_RULES
 
