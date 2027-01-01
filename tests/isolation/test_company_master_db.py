@@ -281,18 +281,86 @@ async def test_the_sec_refresh_leaves_fund_listings_alone(rw: AsyncEngine) -> No
     mic, t_fund, t_co = _mic(), _letters(5), _letters(5)
     info = _fund(t_fund)
     async with shared_session(rw) as s:
-        listing, _ = await funds.apply_fund(s, info, mic, D1)
-    # The SEC file lists another company on the same exchange, and the fund's ticker too.
-    sec = [
-        SecListing(_cik(), f"Quintor {_letters(5)} Corp", t_co, mic),
-        SecListing(_cik(), f"Other {_letters(5)} Inc", t_fund, mic),
-    ]
-    counts = await _sync(rw, sec, mic, D2)
-    assert (counts["opened"], counts["closed"], counts["skipped_taken"]) == (1, 0, 1)
+        await funds.apply_fund(s, info, mic, D1)
+    company = SecListing(_cik(), f"Quintor {_letters(5)} Corp", t_co, mic)
+    counts = await _sync(rw, [company], mic, D2)
+    assert (counts["opened"], counts["closed"], counts["taken_over"]) == (1, 0, 0)
+    assert (info.name, t_fund, D1, None) in await _listings(rw, mic)
+
+
+async def test_the_company_list_takes_a_ticker_over_from_a_fund(rw: AsyncEngine) -> None:
+    mic, t = _mic(), _letters(5)
+    info = _fund(t)
+    async with shared_session(rw) as s:
+        await funds.apply_fund(s, info, mic, D1)
+    name = f"Other {_letters(5)} Inc"
+    counts = await _sync(rw, [SecListing(_cik(), name, t, mic)], mic, D2)
+    assert (counts["opened"], counts["closed"], counts["taken_over"]) == (1, 1, 1)
     rows = await _listings(rw, mic)
-    assert (info.name, t_fund, D1, None) in rows  # still open, still the fund's
-    assert [r for r in rows if r[1] == t_fund] == [(info.name, t_fund, D1, None)]
-    assert (await _schemes(rw, listing))["sec_series"] == info.fund.series_id
+    assert (info.name, t, D1, D2) in rows  # closed, never deleted
+    assert (name, t, D2, None) in rows
+
+
+async def test_an_etf_moves_to_the_exchange_asked_for(rw: AsyncEngine) -> None:
+    user, _ = await _two_users(rw)
+    m1, m2, t = _mic(), _mic(), _letters(5)
+    info = _fund(t)
+
+    async def find(ticker: str) -> funds.FundInfo:
+        return info
+
+    assert await watch.add_funds([t], m1, find, engine=rw) == [t]
+    assert await watch.add_funds([t], m1, find, engine=rw) == []  # known there
+    assert await watch.add_funds([t], None, find, engine=rw) == []  # known somewhere
+    assert await watch.add_funds([t], m2, find, engine=rw) == [t]  # moved
+    async with shared_session(rw) as s:
+        rows = (
+            await s.execute(
+                text(
+                    "SELECT exchange, valid_to IS NULL AS open FROM ref.listing WHERE ticker = :t "
+                    "ORDER BY exchange = :m2"
+                ),
+                {"t": t, "m2": m2},
+            )
+        ).all()
+    assert [(r.exchange, r.open) for r in rows] == [(m1, False), (m2, True)]
+    assert await watch.add(user, [t], engine=rw) == 1  # one current listing: no ambiguity
+
+
+async def test_fund_listings_close_when_the_fund_file_drops_them(rw: AsyncEngine) -> None:
+    mic, t_keep, t_gone = _mic(), _letters(5), _letters(5)
+    keep, gone = _fund(t_keep), _fund(t_gone)
+    async with shared_session(rw) as s:
+        await funds.apply_fund(s, keep, mic, D1)
+        await funds.apply_fund(s, gone, mic, D1)
+    # The fund file as the SEC would serve it: every fund listing held now, except one.
+    async with shared_session(rw) as s:
+        held = (
+            await s.execute(
+                text(
+                    "SELECT l.ticker, i.value FROM ref.listing l JOIN ref.identifier i "
+                    "ON i.company_id = l.company_id AND i.scheme = 'sec_series' "
+                    "AND i.valid_to IS NULL WHERE l.valid_to IS NULL AND l.known_to IS NULL"
+                )
+            )
+        ).all()
+    fund_file = {
+        r.ticker: SecFund("0000000001", r.value, "C000000001", r.ticker)
+        for r in held
+        if r.ticker != t_gone
+    }
+    fund_file |= {
+        f"F{i}": SecFund("0000000001", "S000000001", "C000000001", f"F{i}")
+        for i in range(funds.MIN_FUND_FILE_ROWS)
+    }
+    with pytest.raises(ValueError, match="not closing any"):
+        async with shared_session(rw) as s:
+            await funds.close_gone(s, {t_keep: fund_file[t_keep]}, D2)
+    async with shared_session(rw) as s:
+        assert await funds.close_gone(s, fund_file, D2) == 1
+    rows = await _listings(rw, mic)
+    assert (keep.name, t_keep, D1, None) in rows
+    assert (gone.name, t_gone, D1, D2) in rows
 
 
 async def test_a_pair_held_by_a_company_is_not_taken_by_a_fund(rw: AsyncEngine) -> None:

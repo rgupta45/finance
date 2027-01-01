@@ -1,5 +1,8 @@
 """Daily company-master jobs (1a.1b, D-141): the SEC ticker list, then OpenFIGI.
 
+The SEC refresh also reads the SEC fund file and closes listings of watched ETFs that are
+no longer in it (D-147).
+
 Both are idempotent and run on the slow queue overnight (New York): the SEC refresh at
 06:30 UTC, the OpenFIGI fill at 07:00 UTC. The SEC refresh reports to source health as
 "sec_tickers", so a refresh that stops running raises the silent-source alarm.
@@ -18,7 +21,7 @@ from finance.core.logging import correlation_id
 from finance.core.queue import Queue, app
 from finance.core.settings import get_setting
 from finance.ingest import company_master as cm
-from finance.ingest import health
+from finance.ingest import funds, health
 from finance.ingest.adapters.openfigi import OpenFigiClient
 from finance.ingest.adapters.sec_tickers import EXCHANGE_MIC, SecClient
 
@@ -45,6 +48,11 @@ async def run_sec_refresh(engine: AsyncEngine | None = None) -> dict[str, int]:
                 set(EXCHANGE_MIC.values()),
                 datetime.now(UTC).date(),
                 min_keep_ratio=ratio,
+            )
+        fund_file = await client.funds()
+        async with shared_session(engine) as session:
+            counts["funds_closed"] = await funds.close_gone(
+                session, fund_file, datetime.now(UTC).date()
             )
     except Exception as exc:
         log.exception("SEC ticker refresh failed")

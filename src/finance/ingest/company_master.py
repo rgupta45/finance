@@ -13,9 +13,10 @@ Point in time: nothing is deleted.
 
 Planning is pure (`plan_sync`, `plan_figi`) and unit-tested; applying is SQL in one
 transaction, serialized by an advisory lock. A run manages only the exchanges it is given,
-so it never touches listings it knows nothing about. Within those exchanges it manages only
-the listings of companies it knows by CIK: a fund added from the SEC fund file (D-147) has
-no CIK, so its listing is left alone, and a ticker a fund already holds is not opened again.
+so it never touches listings it knows nothing about. Within those exchanges it manages the
+listings of companies it knows by CIK. A fund added from the SEC fund file (D-147) has no
+CIK, so its listing is left alone, unless the SEC list gives that exchange and ticker to a
+company: the company list wins, and the fund's listing is closed.
 
 Guard: if the SEC file lists far fewer listings than we hold (a truncated download, a
 format change), the refresh refuses to run rather than delisting half the market.
@@ -90,7 +91,7 @@ class SyncPlan:
     delist: set[UUID] = field(default_factory=set)
     reactivate: set[UUID] = field(default_factory=set)
     aliases: list[tuple[UUID, str, float]] = field(default_factory=list)
-    skipped_taken: int = 0  # wanted (exchange, ticker) already held by a fund (D-147)
+    taken_over: int = 0  # fund listings closed because a company now holds the pair (D-147)
 
     def counts(self) -> dict[str, int]:
         return {
@@ -100,7 +101,7 @@ class SyncPlan:
             "opened": len(self.open),
             "delisted": len(self.delist),
             "reactivated": len(self.reactivate),
-            "skipped_taken": self.skipped_taken,
+            "taken_over": self.taken_over,
         }
 
 
@@ -109,13 +110,14 @@ def plan_sync(
     by_cik: dict[str, HeldCompany],
     held: Sequence[HeldListing],
     managed_mics: Iterable[str],
-    taken: Iterable[tuple[str, str]] = (),
+    taken: dict[tuple[str, str], UUID] | None = None,
 ) -> SyncPlan:
     """What to change so the held listings on `managed_mics` match the SEC file.
 
-    `held` is the current listings of companies known by CIK. `taken` is the current
-    (exchange, ticker) pairs held by other companies (funds, D-147): those are never opened,
-    since at most one current listing may hold a pair.
+    `held` is the current listings of companies known by CIK. `taken` maps the current
+    (exchange, ticker) pairs held by other companies (funds, D-147) to their listing ids.
+    Only one current listing may hold a pair, so a pair the SEC file gives to a company
+    closes the fund's listing first.
     """
     mics = set(managed_mics)
     plan = SyncPlan()
@@ -144,13 +146,13 @@ def plan_sync(
             kept.add(key)
         else:
             plan.close.append(h.listing_id)
-    taken_set = set(taken)
+    taken = taken or {}
     for (mic, ticker), cid in wanted.items():
         if (mic, ticker) in kept:
             continue
-        if (mic, ticker) in taken_set:
-            plan.skipped_taken += 1
-            continue
+        if (mic, ticker) in taken:
+            plan.close.append(taken[(mic, ticker)])
+            plan.taken_over += 1
         plan.open.append((cid, ticker, mic))
 
     remaining: dict[UUID, int] = {}
@@ -187,7 +189,7 @@ async def _lock(session: AsyncSession) -> None:
 
 async def load_held(
     session: AsyncSession, mics: Iterable[str]
-) -> tuple[dict[str, HeldCompany], list[HeldListing], set[tuple[str, str]]]:
+) -> tuple[dict[str, HeldCompany], list[HeldListing], dict[tuple[str, str], UUID]]:
     """Companies by CIK, their current listings on `mics`, and pairs others hold there."""
     rows = await session.execute(
         text(
@@ -206,12 +208,12 @@ async def load_held(
     )
     known = {c.company_id for c in by_cik.values()}
     held: list[HeldListing] = []
-    taken: set[tuple[str, str]] = set()
+    taken: dict[tuple[str, str], UUID] = {}
     for r in rows:
         if r.company_id in known:
             held.append(HeldListing(r.listing_id, r.company_id, r.ticker, r.exchange))
         else:
-            taken.add((r.exchange, r.ticker))
+            taken[(r.exchange, r.ticker)] = r.listing_id
     return by_cik, held, taken
 
 
@@ -266,10 +268,10 @@ async def apply_sync(
     by_cik, held, taken = await load_held(session, mics)
     check_guard(sum(1 for x in listings if x.mic in mics), len(held), min_keep_ratio)
     plan = plan_sync(listings, by_cik, held, mics, taken)
-    if plan.skipped_taken:
+    if plan.taken_over:
         log.warning(
-            "%d SEC listing(s) not opened: a fund already holds that exchange and ticker",
-            plan.skipped_taken,
+            "%d fund listing(s) closed: the SEC company list gives their ticker to a company",
+            plan.taken_over,
         )
 
     if plan.new_companies:

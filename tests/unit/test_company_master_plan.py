@@ -108,11 +108,22 @@ def test_plan_figi_adds_closes_and_holds_on_failures() -> None:
     assert plan.close == []
 
 
-def test_pairs_held_by_a_fund_are_not_opened() -> None:
-    # A fund (no CIK, D-147) holds ACME on XNAS; the SEC file now lists ACME there too.
+def test_the_company_list_takes_a_pair_over_from_a_fund() -> None:
+    # A fund (no CIK, D-147) holds ACME on XNAS; the SEC file now gives ACME there to a company.
+    fund_listing = uuid4()
     plan = cm.plan_sync(
-        [SecListing("0000000001", "Acme Corp", "ACME", "XNAS")], {}, [], MICS, {("XNAS", "ACME")}
+        [SecListing("0000000001", "Acme Corp", "ACME", "XNAS")],
+        {},
+        [],
+        MICS,
+        {("XNAS", "ACME"): fund_listing},
     )
-    assert plan.open == []
-    assert plan.counts()["skipped_taken"] == 1
-    assert plan.new_companies  # the company itself is still recorded
+    (cid,) = plan.new_companies.values()
+    assert plan.close == [fund_listing]
+    assert plan.open == [(cid, "ACME", "XNAS")]
+    assert plan.counts()["taken_over"] == 1
+
+
+def test_fund_pairs_the_company_list_doesnt_name_are_left_alone() -> None:
+    plan = cm.plan_sync([], {}, [], MICS, {("XNAS", "VOO"): uuid4()})
+    assert plan.counts() == dict.fromkeys(plan.counts(), 0)

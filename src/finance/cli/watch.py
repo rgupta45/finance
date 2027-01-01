@@ -51,16 +51,29 @@ async def _resolve(s: AsyncSession, ticker: str, exchange: str | None) -> UUID:
     return UUID(str(rows[0].listing_id))
 
 
-async def _known(s: AsyncSession, ticker: str, exchange: str | None) -> bool:
-    found = await s.execute(
-        text(
-            "SELECT 1 FROM ref.listing WHERE ticker = :t "
-            "AND (CAST(:x AS text) IS NULL OR exchange = :x) "
-            "AND valid_to IS NULL AND known_to IS NULL LIMIT 1"
-        ),
-        {"t": ticker, "x": exchange},
-    )
-    return found.first() is not None
+async def _needs_lookup(s: AsyncSession, ticker: str, exchange: str | None) -> bool:
+    """True for a ticker with no current listing, or an ETF asked for on a new exchange.
+
+    A ticker a company (not a fund) lists is never looked up as a fund, whatever exchange
+    was asked for: `add` then resolves it, or says it isn't on that exchange.
+    """
+    rows = (
+        await s.execute(
+            text(
+                "SELECT l.exchange, EXISTS (SELECT 1 FROM ref.identifier i "
+                "  WHERE i.company_id = l.company_id AND i.scheme = :s "
+                "  AND i.valid_to IS NULL AND i.known_to IS NULL) AS is_fund "
+                "FROM ref.listing l WHERE l.ticker = :t "
+                "AND l.valid_to IS NULL AND l.known_to IS NULL"
+            ),
+            {"t": ticker, "s": funds.SERIES_SCHEME},
+        )
+    ).all()
+    if not rows:
+        return True
+    if exchange is None or any(not r.is_fund for r in rows):
+        return False
+    return all(r.exchange != exchange for r in rows)
 
 
 async def add_funds(
@@ -78,7 +91,7 @@ async def add_funds(
         unknown = [
             t
             for t in dict.fromkeys(normalize_ticker(x) for x in tickers)
-            if not await _known(s, t, exchange)
+            if await _needs_lookup(s, t, exchange)
         ]
     found: list[funds.FundInfo] = []
     for ticker in unknown:

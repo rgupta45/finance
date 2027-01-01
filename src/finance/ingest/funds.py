@@ -12,10 +12,14 @@ no name and no exchange. So when someone watches a ticker we don't know:
 
 The trust CIK is not stored as the fund's identifier: one trust (Vanguard Index Funds) holds
 dozens of funds, so its filings can't be linked to one of them. A fund has no CIK, so the
-nightly SEC refresh leaves its listing alone (see company_master).
+nightly SEC refresh leaves its listing alone unless the company list gives its exchange and
+ticker to a company (see company_master). The same nightly job closes fund listings whose
+ticker the fund file no longer gives to that fund (`close_gone`): a closed fund, or a
+ticker change.
 
 The exchange is not in either source. It defaults to NYSE Arca (ARCX), where most US ETFs
-list; `watch add --exchange` sets it. It is informational: news and prices go by ticker.
+list; `watch add --exchange` sets it, and moves a fund already on file to that exchange.
+It is informational: news and prices go by ticker.
 """
 
 import logging
@@ -37,6 +41,8 @@ DEFAULT_EXCHANGE = "ARCX"  # NYSE Arca
 EXCHANGE_TRADED = frozenset({"ETP"})  # OpenFIGI securityType for ETFs and ETNs
 SERIES_SCHEME = "sec_series"
 CLASS_SCHEME = "sec_class"
+# A fund file with fewer rows than this is treated as truncated: nothing is closed.
+MIN_FUND_FILE_ROWS = 10_000
 
 
 class FundNotFound(LookupError):
@@ -108,6 +114,16 @@ async def apply_fund(
         if not current.same_fund:
             raise FundNotFound(f"{ticker} on {exchange} already belongs to another company")
         return UUID(str(current.listing_id)), False
+    # The same fund under this ticker on another exchange: it moves here.
+    await session.execute(
+        text(
+            "UPDATE ref.listing l SET valid_to = :d FROM ref.identifier i "
+            "WHERE i.company_id = l.company_id AND i.scheme = :s AND i.value = :v "
+            "AND i.valid_to IS NULL AND i.known_to IS NULL "
+            "AND l.ticker = :t AND l.exchange <> :x AND l.valid_to IS NULL AND l.known_to IS NULL"
+        ),
+        {"d": today, "s": SERIES_SCHEME, "v": info.fund.series_id, "t": ticker, "x": exchange},
+    )
 
     company = (
         await session.execute(
@@ -151,3 +167,33 @@ async def apply_fund(
     ).scalar_one()
     log.info("fund added: %s (%s) on %s", ticker, info.fund.series_id, exchange)
     return UUID(str(listing)), True
+
+
+async def close_gone(session: AsyncSession, fund_file: dict[str, SecFund], today: date) -> int:
+    """Close fund listings whose ticker the SEC fund file no longer gives to that fund."""
+    if len(fund_file) < MIN_FUND_FILE_ROWS:
+        raise ValueError(f"SEC fund file has only {len(fund_file)} tickers; not closing any")
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": cm.LOCK_KEY}
+    )
+    rows = await session.execute(
+        text(
+            "SELECT l.listing_id, l.ticker, i.value AS series FROM ref.listing l "
+            "JOIN ref.identifier i ON i.company_id = l.company_id AND i.scheme = :s "
+            "AND i.valid_to IS NULL AND i.known_to IS NULL "
+            "WHERE l.valid_to IS NULL AND l.known_to IS NULL"
+        ),
+        {"s": SERIES_SCHEME},
+    )
+    gone = [
+        r.listing_id
+        for r in rows
+        if (f := fund_file.get(r.ticker)) is None or f.series_id != r.series
+    ]
+    if gone:
+        await session.execute(
+            text("UPDATE ref.listing SET valid_to = :d WHERE listing_id = ANY(:i)"),
+            {"d": today, "i": gone},
+        )
+        log.warning("%d fund listing(s) closed: no longer in the SEC fund file", len(gone))
+    return len(gone)
