@@ -2,7 +2,8 @@
 
   user add [--role admin|member] [--no-email]   (name and email are asked for, so they
                                                  stay out of shell history)
-  watch add|remove --user ID TICKER... [--exchange MIC]
+  watch add|remove --user ID TICKER... [--exchange MIC]   (an unknown ticker is looked up
+                                                 as an ETF: SEC fund list + OpenFIGI, D-147)
   watch list --user ID
   refresh sec | refresh openfigi
   stats sources [--days N]                      (which source reports stories first)
@@ -23,7 +24,9 @@ from finance.core.config import get_config
 from finance.core.db import shared_session
 from finance.core.errors import ConfigError
 from finance.core.logging import configure_logging
-from finance.ingest import stats
+from finance.ingest import funds, stats
+from finance.ingest.adapters.openfigi import OpenFigiClient
+from finance.ingest.adapters.sec_tickers import SecClient
 
 
 def _uuid(value: str) -> UUID:
@@ -71,6 +74,27 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _secret(value: object) -> str | None:
+    getter = getattr(value, "get_secret_value", None)
+    return getter() if callable(getter) else None
+
+
+def fund_finder() -> funds.FundFinder:
+    """The ETF lookup, built on first use, so a missing key only matters when it's needed."""
+    real: funds.FundFinder | None = None
+
+    async def find(ticker: str) -> funds.FundInfo:
+        nonlocal real
+        if real is None:
+            cfg = get_config()
+            real = funds.finder(
+                SecClient(_secret(cfg.sec_contact_email)), OpenFigiClient(_secret(cfg.openfigi_key))
+            )
+        return await real(ticker)
+
+    return find
+
+
 def _ask(prompt: str, *, required: bool) -> str | None:
     if not sys.stdin.isatty():
         raise SystemExit("error: user add needs an interactive terminal")
@@ -96,6 +120,9 @@ async def run(args: argparse.Namespace) -> int:
                 print(f"{row.ticker:<8} {row.exchange:<5} {row.company}{note}")
             print(f"{len(rows)} watched")
         elif args.action == "add":
+            new_funds = await watch.add_funds(args.tickers, args.exchange, fund_finder())
+            if new_funds:
+                print(f"new ETFs in the company list: {', '.join(new_funds)}")
             n = await watch.add(args.user, args.tickers, args.exchange)
             print(f"added {n} (of {len(args.tickers)})")
         else:

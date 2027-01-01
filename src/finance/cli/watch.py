@@ -1,14 +1,20 @@
-"""A user's watch list (D-022), edited in that user's own scope (row-level security)."""
+"""A user's watch list (D-022), edited in that user's own scope (row-level security).
 
+`add_funds` runs first from the CLI: a ticker that isn't in the company master is looked up
+as an ETF and added to it (D-147), so `add` then finds it.
+"""
+
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from finance.core.db import UserScope, scoped_session
+from finance.core.db import UserScope, scoped_session, shared_session
+from finance.ingest import funds
 from finance.ingest.adapters.sec_tickers import normalize_ticker
 
 
@@ -45,8 +51,75 @@ async def _resolve(s: AsyncSession, ticker: str, exchange: str | None) -> UUID:
     return UUID(str(rows[0].listing_id))
 
 
+async def _needs_lookup(s: AsyncSession, ticker: str, exchange: str | None) -> bool:
+    """True for a ticker with no current listing, or an ETF asked for on a new exchange.
+
+    A ticker a company (not a fund) lists is never looked up as a fund, whatever exchange
+    was asked for: `add` then resolves it, or says it isn't on that exchange.
+    """
+    rows = (
+        await s.execute(
+            text(
+                "SELECT l.exchange, EXISTS (SELECT 1 FROM ref.identifier i "
+                "  WHERE i.company_id = l.company_id AND i.scheme = :s "
+                "  AND i.valid_to IS NULL AND i.known_to IS NULL) AS is_fund "
+                "FROM ref.listing l WHERE l.ticker = :t "
+                "AND l.valid_to IS NULL AND l.known_to IS NULL"
+            ),
+            {"t": ticker, "s": funds.SERIES_SCHEME},
+        )
+    ).all()
+    if not rows:
+        return True
+    if exchange is None or any(not r.is_fund for r in rows):
+        return False
+    return all(r.exchange != exchange for r in rows)
+
+
+async def add_funds(
+    tickers: Sequence[str],
+    exchange: str | None,
+    find_fund: funds.FundFinder,
+    engine: AsyncEngine | None = None,
+) -> list[str]:
+    """Add unknown tickers to the company master as ETFs. Returns the tickers added.
+
+    Every lookup happens before anything is written, so one ticker that is neither a
+    company nor an ETF adds nothing.
+    """
+    async with shared_session(engine) as s:
+        unknown = [
+            t
+            for t in dict.fromkeys(normalize_ticker(x) for x in tickers)
+            if await _needs_lookup(s, t, exchange)
+        ]
+    found: list[funds.FundInfo] = []
+    for ticker in unknown:
+        try:
+            found.append(await find_fund(ticker))
+        except funds.FundNotFound as exc:
+            raise WatchError(str(exc)) from None
+    if not found:
+        return []
+    added: list[str] = []
+    try:
+        async with shared_session(engine) as s:
+            for info in found:
+                _, created = await funds.apply_fund(
+                    s, info, exchange or funds.DEFAULT_EXCHANGE, datetime.now(UTC).date()
+                )
+                if created:
+                    added.append(info.fund.ticker)
+    except funds.FundNotFound as exc:
+        raise WatchError(str(exc)) from None
+    return added
+
+
 async def add(
-    user: UUID, tickers: list[str], exchange: str | None = None, engine: AsyncEngine | None = None
+    user: UUID,
+    tickers: list[str],
+    exchange: str | None = None,
+    engine: AsyncEngine | None = None,
 ) -> int:
     """Add tickers; returns how many were new. All or nothing."""
     added = 0

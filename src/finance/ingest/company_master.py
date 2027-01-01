@@ -13,7 +13,10 @@ Point in time: nothing is deleted.
 
 Planning is pure (`plan_sync`, `plan_figi`) and unit-tested; applying is SQL in one
 transaction, serialized by an advisory lock. A run manages only the exchanges it is given,
-so it never touches listings it knows nothing about.
+so it never touches listings it knows nothing about. Within those exchanges it manages the
+listings of companies it knows by CIK. A fund added from the SEC fund file (D-147) has no
+CIK, so its listing is left alone, unless the SEC list gives that exchange and ticker to a
+company: the company list wins, and the fund's listing is closed.
 
 Guard: if the SEC file lists far fewer listings than we hold (a truncated download, a
 format change), the refresh refuses to run rather than delisting half the market.
@@ -56,7 +59,7 @@ UNMAPPED_PER_RUN = REGISTRY.register(
 GUARD_MIN_HELD = 100  # below this many held listings the ratio guard doesn't apply
 CURRENCY = "USD"
 FIGI_SCHEMES = ("figi_composite", "figi_share_class")
-_LOCK = "ref.company_master"
+LOCK_KEY = "ref.company_master"
 
 
 class RefreshRefused(RuntimeError):
@@ -88,6 +91,7 @@ class SyncPlan:
     delist: set[UUID] = field(default_factory=set)
     reactivate: set[UUID] = field(default_factory=set)
     aliases: list[tuple[UUID, str, float]] = field(default_factory=list)
+    taken_over: int = 0  # fund listings closed because a company now holds the pair (D-147)
 
     def counts(self) -> dict[str, int]:
         return {
@@ -97,6 +101,7 @@ class SyncPlan:
             "opened": len(self.open),
             "delisted": len(self.delist),
             "reactivated": len(self.reactivate),
+            "taken_over": self.taken_over,
         }
 
 
@@ -105,8 +110,15 @@ def plan_sync(
     by_cik: dict[str, HeldCompany],
     held: Sequence[HeldListing],
     managed_mics: Iterable[str],
+    taken: dict[tuple[str, str], UUID] | None = None,
 ) -> SyncPlan:
-    """What to change so the held listings on `managed_mics` match the SEC file."""
+    """What to change so the held listings on `managed_mics` match the SEC file.
+
+    `held` is the current listings of companies known by CIK. `taken` maps the current
+    (exchange, ticker) pairs held by other companies (funds, D-147) to their listing ids.
+    Only one current listing may hold a pair, so a pair the SEC file gives to a company
+    closes the fund's listing first.
+    """
     mics = set(managed_mics)
     plan = SyncPlan()
     names = companies(listings)
@@ -134,9 +146,14 @@ def plan_sync(
             kept.add(key)
         else:
             plan.close.append(h.listing_id)
-    plan.open = [
-        (cid, ticker, mic) for (mic, ticker), cid in wanted.items() if (mic, ticker) not in kept
-    ]
+    taken = taken or {}
+    for (mic, ticker), cid in wanted.items():
+        if (mic, ticker) in kept:
+            continue
+        if (mic, ticker) in taken:
+            plan.close.append(taken[(mic, ticker)])
+            plan.taken_over += 1
+        plan.open.append((cid, ticker, mic))
 
     remaining: dict[UUID, int] = {}
     for h in held_here:
@@ -166,13 +183,14 @@ def check_guard(wanted: int, held: int, min_ratio: float) -> None:
 
 async def _lock(session: AsyncSession) -> None:
     await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": _LOCK}
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": LOCK_KEY}
     )
 
 
 async def load_held(
     session: AsyncSession, mics: Iterable[str]
-) -> tuple[dict[str, HeldCompany], list[HeldListing]]:
+) -> tuple[dict[str, HeldCompany], list[HeldListing], dict[tuple[str, str], UUID]]:
+    """Companies by CIK, their current listings on `mics`, and pairs others hold there."""
     rows = await session.execute(
         text(
             "SELECT i.value, c.company_id, c.name, c.status FROM ref.identifier i "
@@ -188,8 +206,15 @@ async def load_held(
         ),
         {"m": sorted(set(mics))},
     )
-    held = [HeldListing(r.listing_id, r.company_id, r.ticker, r.exchange) for r in rows]
-    return by_cik, held
+    known = {c.company_id for c in by_cik.values()}
+    held: list[HeldListing] = []
+    taken: dict[tuple[str, str], UUID] = {}
+    for r in rows:
+        if r.company_id in known:
+            held.append(HeldListing(r.listing_id, r.company_id, r.ticker, r.exchange))
+        else:
+            taken[(r.exchange, r.ticker)] = r.listing_id
+    return by_cik, held, taken
 
 
 async def _watched_among(session: AsyncSession, listing_ids: Sequence[UUID]) -> int:
@@ -201,7 +226,7 @@ async def _watched_among(session: AsyncSession, listing_ids: Sequence[UUID]) -> 
     return int(result.scalar_one())
 
 
-async def _upsert_aliases(
+async def upsert_aliases(
     session: AsyncSession, aliases: Sequence[tuple[UUID, str, float]], source: str
 ) -> None:
     # One row per (company, text): ON CONFLICT DO UPDATE can't touch a row twice.
@@ -240,9 +265,14 @@ async def apply_sync(
     """Bring the company master in line with `listings`. Idempotent; returns counts."""
     mics = set(managed_mics)
     await _lock(session)
-    by_cik, held = await load_held(session, mics)
+    by_cik, held, taken = await load_held(session, mics)
     check_guard(sum(1 for x in listings if x.mic in mics), len(held), min_keep_ratio)
-    plan = plan_sync(listings, by_cik, held, mics)
+    plan = plan_sync(listings, by_cik, held, mics, taken)
+    if plan.taken_over:
+        log.warning(
+            "%d fund listing(s) closed: the SEC company list gives their ticker to a company",
+            plan.taken_over,
+        )
 
     if plan.new_companies:
         ids = list(plan.new_companies.values())
@@ -302,7 +332,7 @@ async def apply_sync(
                 text("UPDATE ref.company SET status = :s WHERE company_id = ANY(:i)"),
                 {"s": status, "i": sorted(ids_)},
             )
-    await _upsert_aliases(session, plan.aliases, "sec")
+    await upsert_aliases(session, plan.aliases, "sec")
     counts = plan.counts()
     counts["listings"] = sum(1 for x in listings if x.mic in mics)
     counts["watched_closed"] = watched_closed
@@ -426,7 +456,7 @@ async def apply_figi(
                 "d": today,
             },
         )
-    await _upsert_aliases(session, plan.aliases, "openfigi")
+    await upsert_aliases(session, plan.aliases, "openfigi")
     found = sum(1 for _, q in listings if results.get(q) is not None)
     return {
         "looked_up": len(listings),

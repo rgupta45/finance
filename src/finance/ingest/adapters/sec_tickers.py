@@ -11,6 +11,12 @@ SEC daily. Shape: {"fields": ["cik", "name", "ticker", "exchange"], "data": [[..
   names add many ambiguous aliases.
 - Tickers use the dot form for share classes ("BRK.B"), as Alpaca and news cashtags do;
   the SEC writes "BRK-B".
+
+Funds (D-147) come from a second file, https://www.sec.gov/files/company_tickers_mf.json:
+{"fields": ["cik", "seriesId", "classId", "symbol"], "data": [...]}, about 28,700 mutual
+fund and ETF share classes. It has no names and no exchanges, and the CIK is the trust's,
+shared by many funds, so a fund is identified by its series id (S000...). It is read only
+when someone watches a ticker the company list doesn't have.
 """
 
 import asyncio
@@ -26,6 +32,7 @@ from finance.core.errors import ConfigError
 from finance.ingest.normalize import canonical_ticker, normalize_text
 
 URL = "https://www.sec.gov/files/company_tickers_exchange.json"
+FUNDS_URL = "https://www.sec.gov/files/company_tickers_mf.json"
 TIMEOUT_S = 30.0
 MIN_INTERVAL_S = 0.1  # SEC fair-access limit: 10 requests per second
 
@@ -65,6 +72,18 @@ class ParseResult:
     listings: list[SecListing]
     skipped_exchange: int  # OTC, blank or unknown exchange
     skipped_invalid: int  # malformed rows
+
+
+@dataclass(frozen=True)
+class SecFund:
+    trust_cik: str  # 10 digits; the registrant, shared by every fund in the trust
+    series_id: str  # S000..., the fund
+    class_id: str  # C000..., the share class this ticker trades as
+    ticker: str
+
+
+_SERIES = re.compile(r"^S\d{9}$")
+_CLASS = re.compile(r"^C\d{9}$")
 
 
 def normalize_ticker(ticker: str) -> str:
@@ -114,6 +133,32 @@ def parse(payload: dict[str, Any], mic_map: dict[str, str] | None = None) -> Par
         seen.add((mic, ticker))
         out.append(listing)
     return ParseResult(out, skipped_exchange, skipped_invalid)
+
+
+def parse_funds(payload: dict[str, Any]) -> dict[str, SecFund]:
+    """Ticker -> fund share class. Malformed rows are skipped; the first row of a ticker wins."""
+    fields = payload.get("fields")
+    rows = payload.get("data")
+    if not isinstance(fields, list) or not isinstance(rows, list):
+        raise ValueError("unexpected SEC fund file shape")
+    try:
+        i_cik, i_series, i_class, i_ticker = (
+            fields.index(f) for f in ("cik", "seriesId", "classId", "symbol")
+        )
+    except ValueError:
+        raise ValueError("SEC fund file is missing a field") from None
+    out: dict[str, SecFund] = {}
+    for row in rows:
+        try:
+            ticker = normalize_ticker(str(row[i_ticker]))
+            series, class_ = str(row[i_series]), str(row[i_class])
+            if not ticker or not _SERIES.match(series) or not _CLASS.match(class_):
+                continue
+            fund = SecFund(cik10(row[i_cik]), series, class_, ticker)
+        except (IndexError, TypeError, ValueError):
+            continue
+        out.setdefault(ticker, fund)
+    return out
 
 
 def _strip_suffixes(words: list[str]) -> list[str]:
@@ -184,6 +229,9 @@ class SecClient:
 
     async def tickers(self) -> ParseResult:
         return parse(await self.get_json(URL))
+
+    async def funds(self) -> dict[str, SecFund]:
+        return parse_funds(await self.get_json(FUNDS_URL))
 
 
 def companies(listings: Iterable[SecListing]) -> dict[str, str]:

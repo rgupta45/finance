@@ -106,3 +106,24 @@ def test_plan_figi_adds_closes_and_holds_on_failures() -> None:
     plan = cm.plan_figi([(A, q1), (A, q2)], {q1: results[q1], q2: None}, held)
     assert plan.add == [(A, "figi_composite", "NEW")]
     assert plan.close == []
+
+
+def test_the_company_list_takes_a_pair_over_from_a_fund() -> None:
+    # A fund (no CIK, D-147) holds ACME on XNAS; the SEC file now gives ACME there to a company.
+    fund_listing = uuid4()
+    plan = cm.plan_sync(
+        [SecListing("0000000001", "Acme Corp", "ACME", "XNAS")],
+        {},
+        [],
+        MICS,
+        {("XNAS", "ACME"): fund_listing},
+    )
+    (cid,) = plan.new_companies.values()
+    assert plan.close == [fund_listing]
+    assert plan.open == [(cid, "ACME", "XNAS")]
+    assert plan.counts()["taken_over"] == 1
+
+
+def test_fund_pairs_the_company_list_doesnt_name_are_left_alone() -> None:
+    plan = cm.plan_sync([], {}, [], MICS, {("XNAS", "VOO"): uuid4()})
+    assert plan.counts() == dict.fromkeys(plan.counts(), 0)

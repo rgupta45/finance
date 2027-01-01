@@ -45,6 +45,8 @@ def test_pick() -> None:
     assert of.pick({"data": [{"name": "no figi"}]}) is None
     r = of.pick({"data": [{"figi": "F", "compositeFIGI": "", "name": "X INC"}]})
     assert r == of.FigiResult("F", None, None, "X INC")
+    etf = of.pick({"data": [{"figi": "F", "name": "VANGUARD S&P 500 ETF", "securityType": "ETP"}]})
+    assert etf is not None and etf.security_type == "ETP"
 
 
 async def test_batches_of_100_and_the_key_header() -> None:

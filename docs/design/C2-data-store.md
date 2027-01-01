@@ -1,6 +1,6 @@
 # C2: Data store and reference data
 
-Status: **Approved** (2026-12-16) · **Amended 2026-12-19 by D-079 (multi-user: per-user data) and D-080 (per-user encryption keys)** · Related decisions: D-017, D-018 to D-030, D-079, D-080, D-083
+Status: **Approved** (2026-12-16) · **Amended 2026-12-19 by D-079 (multi-user: per-user data) and D-080 (per-user encryption keys); 2026-12-31 by D-147 (ETFs identified by SEC series)** · Related decisions: D-017, D-018 to D-030, D-079, D-080, D-083
 
 ## 1. Purpose
 C2 is the single place where all platform data lives. It covers the company master list, prices, point-in-time fundamentals, the event log, the trade ledger, the relationship graph, scores and risk settings.

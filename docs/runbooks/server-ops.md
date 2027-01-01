@@ -93,6 +93,22 @@ systemctl list-timers 'finance-*'
 
 App logs are JSON with secrets redacted. Caddy logs drop query strings and mask client IPs.
 
+## Watch list
+
+In a server shell (set up as above), with your user id in `FINANCE_USER`:
+
+```bash
+$C exec -e FINANCE_USER worker python -m finance.cli watch list
+$C exec -e FINANCE_USER worker python -m finance.cli watch add NVDA VOO
+$C exec -e FINANCE_USER worker python -m finance.cli watch remove VOO
+```
+
+A ticker that isn't in the SEC company list is looked up as an ETF (D-147): the SEC fund
+list says which fund it is, and OpenFIGI gives its name and whether it trades on an
+exchange. Mutual funds are refused. New ETFs are filed under NYSE Arca (`ARCX`); pass
+`--exchange XNAS` (or another MIC) for one that lists elsewhere. News and prices go by
+ticker either way. The stream picks up new tickers within about 2 minutes.
+
 ## Browse the database from your Mac (DBeaver)
 
 A read-only account, `app_ro`, lets a SQL client look at the shared data and change
