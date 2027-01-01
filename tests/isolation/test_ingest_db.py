@@ -268,3 +268,36 @@ async def test_a_filing_in_a_news_story_keeps_the_next_filing_out(rw: AsyncEngin
     assert first.cluster_id == news.cluster_id
     [second] = await IngestPipeline(rw).ingest("sec_edgar", [_ev("sec_edgar", body, title=title)])
     assert second.cluster_id != news.cluster_id
+
+
+async def test_a_trigram_link_left_by_the_old_version_is_undone_at_start(rw: AsyncEngine) -> None:
+    # D-148: during a deploy the previous version can still store a trigram link after
+    # migration 0005 ran. The next start moves it to review, and the story's company is
+    # read from current links, so a reworded copy about no company still merges.
+    wrong = await _company(rw, f"Quorvex{secrets.token_hex(2)} Holdings", _ticker())
+    src = f"test-{uuid4().hex[:8]}"
+    body = STORY.format(name="A maker", x="$2 million")
+    (first,) = await IngestPipeline(rw).ingest(src, [_ev(src, body)])
+    async with shared_session(rw) as s:
+        await s.execute(
+            text(
+                "INSERT INTO events.event_company (event_id, company_id, confidence, method, "
+                "status) VALUES (:e, :c, 0.9, 'trigram', 'linked')"
+            ),
+            {"e": first.event_id, "c": wrong},
+        )
+    fresh = IngestPipeline(rw)
+    await fresh.load_index()
+    async with shared_session(rw) as s:
+        status = (
+            await s.execute(
+                text(
+                    "SELECT status FROM events.event_company "
+                    "WHERE event_id = :e AND company_id = :c"
+                ),
+                {"e": first.event_id, "c": wrong},
+            )
+        ).scalar_one()
+    assert status == "review"
+    (near,) = await fresh.ingest(src, [_ev(src, body + ", the company said")])
+    assert (near.decision, near.cluster_id) == (Decision.DUPLICATE, first.cluster_id)

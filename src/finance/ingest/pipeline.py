@@ -21,7 +21,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -74,8 +74,13 @@ class IngestResult:
         return self.event_id is not None
 
 
+# A story's company is its first member's best linked match, read now rather than from
+# event_cluster.company_id: that column keeps what ingest chose then, and a match moved to
+# review since (D-148: trigram links) must not keep deciding which copies merge.
 _LOAD_CLUSTERS = """
-SELECT c.cluster_id, c.company_id, c.first_received_at, c.minhash, c.sources,
+SELECT c.cluster_id, c.first_received_at, c.minhash, c.sources,
+       (array_agg(top.company_id) FILTER (WHERE e.event_id = c.first_event_id))[1]
+         AS company_id,
        array_agg(e.title) AS titles,
        array_remove(array_agg(top.company_id), NULL) AS companies,
        array_agg(e.fingerprint) AS fps,
@@ -126,9 +131,22 @@ class IngestPipeline:
         self.index = index or ClusterIndex()
 
     async def load_index(self, now: datetime | None = None) -> int:
-        """Rebuild the in-memory index from clusters first seen in the last 48 hours."""
+        """Rebuild the in-memory index from clusters first seen in the last 48 hours.
+
+        First, trigram matches still `linked` among the last day's events go to review
+        (D-148). This code never writes them, but during a deploy the previous version keeps
+        ingesting for a few seconds after migration 0005 has moved the stored ones.
+        """
         now = now or datetime.now(UTC)
         async with shared_session(self._engine) as session:
+            await session.execute(
+                text(
+                    "UPDATE events.event_company ec SET status = 'review' FROM events.event e "
+                    "WHERE e.event_id = ec.event_id AND e.received_at > :since "
+                    "AND ec.method = 'trigram' AND ec.status = 'linked'"
+                ),
+                {"since": now - timedelta(days=1)},
+            )
             clusters = await _clusters(session, now - WINDOW)
         self.index.load(clusters)
         return len(clusters)
