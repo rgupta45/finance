@@ -91,8 +91,26 @@ async def test_trigram_only_suggests() -> None:
 
 
 async def test_threshold_is_a_setting() -> None:
-    m = await CompanyMatcher(FakeRepo(), link_threshold=0.6).match(_ev("Acme Corporation expands"))
-    assert m[0].status == "linked"
+    title = "Beta Industries expands"  # exact alias at confidence 0.9
+    assert (await CompanyMatcher(FakeRepo()).match(_ev(title)))[0].status == "linked"
+    strict = CompanyMatcher(FakeRepo(), link_threshold=0.95)
+    assert (await strict.match(_ev(title)))[0].status == "review"
+
+
+async def test_a_trigram_match_never_links() -> None:
+    # 1a.1e soak (D-148): "star" scored 1.0 against the one-word name of Star Holdings and
+    # linked at 0.9; every trigram link in the soak was wrong. Any threshold, any score.
+    class ExactRepo(FakeRepo):
+        async def by_trigram(
+            self, phrases: Sequence[str], min_similarity: float
+        ) -> dict[UUID, float]:
+            return {ACME: 1.0}
+
+    for threshold in (0.85, 0.5):
+        m = await CompanyMatcher(ExactRepo(), link_threshold=threshold).match(
+            _ev("Regal serves up a popcorn day star combo")
+        )
+        assert [(x.method, x.status, x.confidence) for x in m] == [(Method.TRIGRAM, "review", 0.9)]
 
 
 async def test_nothing_found() -> None:
