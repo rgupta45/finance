@@ -135,3 +135,24 @@ async def test_a_feed_stuck_on_304_still_goes_stale() -> None:
     with pytest.raises(p.FeedError, match="stale"):
         await reader.read("press_x", "https://wire.test/rss", NOW + timedelta(hours=49))
     await reader.aclose()
+
+
+EMPTY = b'<?xml version="1.0"?><rss version="2.0"><channel><title>Wire</title></channel></rss>'
+
+
+async def test_an_empty_feed_is_quiet_not_an_error() -> None:
+    # Seen in the soak: a one-category wire feed with no items over a holiday was logged as
+    # a failure every minute. Quiet is for the silent-source rule to judge.
+    answers = [
+        httpx.Response(200, content=EMPTY),
+        httpx.Response(200, content=_gnw()),
+        httpx.Response(200, content=EMPTY),
+        httpx.Response(200, content=EMPTY),
+    ]
+    reader = p.FeedReader(transport=httpx.MockTransport(lambda r: answers.pop(0)))
+    assert await reader.read("press_x", "https://wire.test/rss", NOW) == []  # never had items
+    assert await reader.read("press_x", "https://wire.test/rss", NOW)
+    assert await reader.read("press_x", "https://wire.test/rss", NOW + timedelta(hours=47)) == []
+    with pytest.raises(p.FeedError, match="stale"):  # empty for longer than STALE_AFTER
+        await reader.read("press_x", "https://wire.test/rss", NOW + timedelta(hours=49))
+    await reader.aclose()

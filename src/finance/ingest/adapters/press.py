@@ -197,6 +197,14 @@ class FeedReader:
             # 202: some wires answer bots with an empty "accepted" page.
             raise FeedError(f"{source}: HTTP {response.status_code}")
         items = parse_feed(source, response.content, now)
+        if not items:
+            # A valid feed with no items (a narrow category over a holiday) is quiet, not
+            # broken: the silent-source rule judges quiet. Only a long-empty feed is stale.
+            if state.newest is not None and now - state.newest > STALE_AFTER:
+                raise FeedError(f"{source}: stale feed (newest release {state.newest})")
+            state.etag = response.headers.get("etag")
+            state.last_modified = response.headers.get("last-modified")
+            return []
         ids = {i.source_item_id for i in items}
         if state.gap_suspected(ids):
             log.warning("%s: no overlap with the previous read; releases may be missed", source)
