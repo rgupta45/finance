@@ -62,6 +62,10 @@ class FakePipeline:
 class FakeReader:
     def __init__(self, answers: dict[str, list[RawItem] | Exception | None]) -> None:
         self.answers = answers
+        self.seeded: dict[str, datetime | None] = {}
+
+    def seed_newest(self, source: str, newest: datetime | None) -> None:
+        self.seeded[source] = newest
 
     async def read(self, source: str, url: str, now: datetime) -> list[RawItem] | None:
         answer = self.answers[source]
@@ -81,6 +85,12 @@ class Polls(polls_module.NewsPolls):
 
     async def watched(self) -> list[WatchedListing]:
         return [WatchedListing(t, "XNAS", uuid4()) for t in self.tickers]
+
+    async def newest_releases(self, sources: Any) -> dict[str, datetime]:
+        self.newest_calls = getattr(self, "newest_calls", 0) + 1
+        if getattr(self, "newest_fails", False):
+            raise RuntimeError("db down")
+        return {"press_a": NOW} if "press_a" in sources else {}
 
     async def setting(self, key: str) -> Any:
         return self.settings[key]
@@ -194,6 +204,19 @@ async def test_unexpected_errors_are_logged_by_type_only(health: list[Any]) -> N
     polls = Polls(pipeline=FakePipeline(), finnhub=None, feeds=reader)
     await polls.press_once(NOW)
     assert ("record_error", ("press_a", "RuntimeError")) in health
+
+
+async def test_press_readers_start_from_the_newest_stored_release(health: list[Any]) -> None:
+    reader = FakeReader({"press_a": None, "press_b": None})
+    polls = Polls(pipeline=FakePipeline(), finnhub=None, feeds=reader)
+    polls.newest_fails = True  # the database hiccups: the reads still run, seeding waits
+    await polls.press_once(NOW)
+    assert reader.seeded == {} and ("record_alive", ("press_a",)) in health
+    polls.newest_fails = False
+    await polls.press_once(NOW)
+    await polls.press_once(NOW)
+    assert reader.seeded == {"press_a": NOW, "press_b": None}
+    assert polls.newest_calls == 2  # loaded once, not every minute
 
 
 def test_loops_only_for_configured_sources() -> None:

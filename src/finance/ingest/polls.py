@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from finance.core.calendar import NEW_YORK
@@ -74,6 +75,19 @@ class NewsPolls:
         self.feeds = feeds
         self.seen: defaultdict[str, SeenIds] = defaultdict(SeenIds)
         self.robin = RoundRobin()
+        self._press_seeded: set[str] = set()  # wires whose newest release was loaded
+
+    async def newest_releases(self, sources: Sequence[str]) -> dict[str, datetime]:
+        """The newest stored release per wire, so a restart doesn't forget a frozen feed."""
+        async with shared_session(self.engine) as s:
+            rows = await s.execute(
+                text(
+                    "SELECT source, max(coalesce(published_at, received_at)) FROM events.event "
+                    "WHERE source = ANY(:s) GROUP BY source"
+                ),
+                {"s": list(sources)},
+            )
+            return {str(r[0]): r[1] for r in rows if r[1] is not None}
 
     async def watched(self) -> list[WatchedListing]:
         async with shared_session(self.engine) as s:
@@ -185,6 +199,16 @@ class NewsPolls:
         reader = self.feeds
         now = now or datetime.now(UTC)
         feeds: dict[str, str] = await self.setting(FEEDS.key)
+        unseeded = sorted(set(feeds) - self._press_seeded)
+        if unseeded:
+            try:
+                newest = await self.newest_releases(unseeded)
+            except Exception as exc:  # retried next minute; reads still run
+                log.warning("press: newest stored releases unavailable: %s", type(exc).__name__)
+            else:
+                for source in unseeded:
+                    reader.seed_newest(source, newest.get(source))
+                self._press_seeded |= set(unseeded)
         total = 0
         for source, url in sorted(feeds.items()):
             try:
