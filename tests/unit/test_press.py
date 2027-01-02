@@ -140,19 +140,51 @@ async def test_a_feed_stuck_on_304_still_goes_stale() -> None:
 EMPTY = b'<?xml version="1.0"?><rss version="2.0"><channel><title>Wire</title></channel></rss>'
 
 
-async def test_an_empty_feed_is_quiet_not_an_error() -> None:
+async def test_an_empty_feed_is_quiet_while_its_last_release_is_recent() -> None:
     # Seen in the soak: a one-category wire feed with no items over a holiday was logged as
-    # a failure every minute. Quiet is for the silent-source rule to judge.
-    answers = [
-        httpx.Response(200, content=EMPTY),
-        httpx.Response(200, content=_gnw()),
-        httpx.Response(200, content=EMPTY),
-        httpx.Response(200, content=EMPTY),
-    ]
+    # a failure every minute. Quiet like a 304 while recent; stale after STALE_AFTER.
+    answers = [httpx.Response(200, content=_gnw()), httpx.Response(200, content=EMPTY),
+               httpx.Response(200, content=EMPTY)]  # fmt: skip
     reader = p.FeedReader(transport=httpx.MockTransport(lambda r: answers.pop(0)))
-    assert await reader.read("press_x", "https://wire.test/rss", NOW) == []  # never had items
     assert await reader.read("press_x", "https://wire.test/rss", NOW)
     assert await reader.read("press_x", "https://wire.test/rss", NOW + timedelta(hours=47)) == []
-    with pytest.raises(p.FeedError, match="stale"):  # empty for longer than STALE_AFTER
+    with pytest.raises(p.FeedError, match="stale"):
         await reader.read("press_x", "https://wire.test/rss", NOW + timedelta(hours=49))
     await reader.aclose()
+
+
+async def test_an_empty_feed_with_no_release_ever_seen_is_an_error() -> None:
+    # A misconfigured URL or a retired category must not pass as a quiet feed.
+    reader = p.FeedReader(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=EMPTY))
+    )
+    with pytest.raises(p.FeedError, match="empty feed"):
+        await reader.read("press_x", "https://wire.test/rss", NOW)
+    await reader.aclose()
+
+
+async def test_the_newest_stored_release_survives_a_restart() -> None:
+    # After a restart the reader starts from the newest stored release, so a feed that was
+    # already frozen (empty, or stuck on 304) still goes stale.
+    answers = [httpx.Response(200, content=EMPTY), httpx.Response(304)]
+    reader = p.FeedReader(transport=httpx.MockTransport(lambda r: answers.pop(0)))
+    reader.seed_newest("press_x", NOW - timedelta(hours=50))
+    reader.seed_newest("press_x", None)  # nothing stored for it: keeps what it has
+    with pytest.raises(p.FeedError, match="stale"):
+        await reader.read("press_x", "https://wire.test/rss", NOW)
+    with pytest.raises(p.FeedError, match="stale"):
+        await reader.read("press_x", "https://wire.test/rss", NOW)
+    fresh = p.FeedReader(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, content=EMPTY))
+    )
+    fresh.seed_newest("press_x", NOW - timedelta(hours=2))
+    assert await fresh.read("press_x", "https://wire.test/rss", NOW) == []
+    await reader.aclose()
+    await fresh.aclose()
+
+
+def test_entries_without_id_or_link_are_a_broken_feed() -> None:
+    doc = b'<?xml version="1.0"?><rss version="2.0"><channel><item><title>T</title></item>'
+    doc += b"</channel></rss>"
+    with pytest.raises(p.FeedError, match="no readable entries"):
+        p.parse_feed("press_x", doc, NOW)
